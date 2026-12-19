@@ -358,10 +358,38 @@
     const $ = id => document.getElementById(id);
     let latestState = null;
     let formDirty = false;
-    let webRec = null;
-    let webStream = null;
-    let webChunks = [];
-    let webStartMs = 0;
+    let formEditRevision = 0;
+    let savePending = false;
+    let renderedTurns = null;
+
+    function setIfChanged(element, property, value) {
+      if (element[property] !== value) element[property] = value;
+    }
+    let webMicSession = null;
+
+    function stopWebTracks(stream) {
+      for (const track of stream?.getTracks() || []) {
+        try { track.stop(); } catch {}
+      }
+    }
+
+    function resetWebMicButton() {
+      $('webMicBtn').textContent = 'Thu âm thử trên Web';
+      $('webMicBtn').disabled = false;
+    }
+
+    function cancelWebMic() {
+      const session = webMicSession;
+      webMicSession = null;
+      if (!session) return;
+      session.abort.abort();
+      try {
+        if (session.recorder?.state === 'recording') session.recorder.stop();
+      } catch {}
+      stopWebTracks(session.stream);
+      session.chunks.length = 0;
+      resetWebMicButton();
+    }
 
     function showNotice(text, isErr = false) {
       const box = $('feedbackBox');
@@ -379,8 +407,11 @@
         },
         body: contentType === 'application/json' ? JSON.stringify(body) : body,
       });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+      let data;
+      try { data = await r.json(); }
+      catch { throw new Error(r.ok ? 'Máy chủ trả về dữ liệu không hợp lệ.' : 'HTTP ' + r.status); }
+      if (!r.ok) throw new Error(data?.error || ('HTTP ' + r.status));
+      if (!data || Array.isArray(data) || data.ok !== true) throw new Error('Máy chủ chưa xác nhận thao tác.');
       return data;
     }
 
@@ -390,69 +421,89 @@
       const badge = $('providerBadge');
       if (p.ready) {
         const modeName = p.resolved === 'openai-api' ? ('API: ' + p.openaiVisionModel) : ('CODEX CLI: ' + p.codexCliModel);
-        badge.textContent = 'SẴN SÀNG | ' + modeName + ' | PHÍM ' + (st.hotkeyPreset || 'F9').toUpperCase();
-        badge.className = 'badge';
+        setIfChanged(badge, 'textContent', 'SẴN SÀNG | ' + modeName + ' | PHÍM ' + (st.hotkeyPreset || 'F9').toUpperCase());
+        setIfChanged(badge, 'className', 'badge');
       } else {
-        badge.textContent = 'CHƯA CÓ API KEY HOẶC CODEX LOGIN';
-        badge.className = 'badge warn';
+        setIfChanged(badge, 'textContent', 'CHƯA CÓ API KEY HOẶC CODEX LOGIN');
+        setIfChanged(badge, 'className', 'badge warn');
       }
 
-      $('cliAuthHint').textContent = p.hasCodexCli
+      setIfChanged($('cliAuthHint'), 'textContent', p.hasCodexCli
         ? 'Đã phát hiện phiên đăng nhập Codex CLI (~/.codex/auth.json).'
-        : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).';
+        : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).');
 
       if (!formDirty) {
-        $('hotkeyPreset').value = st.hotkeyPreset || 'F9';
-        $('voiceMode').value = st.voiceMode || 'agent';
-        $('hotkeyEnabled').checked = st.hotkeyEnabled !== false;
-        $('voiceAutoEnter').checked = st.voiceAutoEnter === true;
-        $('voiceAutoEnter').disabled = st.voiceMode !== 'paste';
-        $('provider').value = p.configured || 'auto';
-        $('sttLanguage').value = p.sttLanguage || 'vi';
-        $('openaiBaseUrl').value = p.openaiBaseUrl || 'https://api.openai.com/v1';
-        $('openaiApiKey').value = p.maskedApiKey || '';
-        $('openaiVisionModel').value = p.openaiVisionModel || 'gpt-4.1-mini';
-        $('codexCliModel').value = p.codexCliModel || 'gpt-5-codex';
+        setIfChanged($('hotkeyPreset'), 'value', st.hotkeyPreset || 'F9');
+        setIfChanged($('voiceMode'), 'value', st.voiceMode || 'agent');
+        setIfChanged($('hotkeyEnabled'), 'checked', st.hotkeyEnabled !== false);
+        setIfChanged($('voiceAutoEnter'), 'checked', st.voiceAutoEnter === true);
+        setIfChanged($('voiceAutoEnter'), 'disabled', st.voiceMode !== 'paste');
+        setIfChanged($('provider'), 'value', p.configured || 'auto');
+        setIfChanged($('sttLanguage'), 'value', p.sttLanguage || 'vi');
+        setIfChanged($('openaiBaseUrl'), 'value', p.openaiBaseUrl || 'https://api.openai.com/v1');
+        setIfChanged($('openaiApiKey'), 'value', p.maskedApiKey || '');
+        setIfChanged($('openaiVisionModel'), 'value', p.openaiVisionModel || 'gpt-4.1-mini');
+        setIfChanged($('codexCliModel'), 'value', p.codexCliModel || 'gpt-5-codex');
       }
 
       const s = st.stats || {};
-      $('kpiCount').textContent = String(s.totalCount || 0);
-      $('kpiAudio').textContent = (s.totalAudioSec || 0) + 's';
-      $('kpiFast').textContent = String(s.fastPathHits || 0) + ' / ' + String(s.earlyStreamActions || 0);
-      $('kpiContext').textContent = String(s.speculativeHits || 0) + ' / ' + String(s.continuousSteps || 0) + ' nhịp';
+      setIfChanged($('kpiCount'), 'textContent', String(s.totalCount || 0));
+      setIfChanged($('kpiAudio'), 'textContent', (s.totalAudioSec || 0) + 's');
+      setIfChanged($('kpiFast'), 'textContent', String(s.fastPathHits || 0) + ' / ' + String(s.earlyStreamActions || 0));
+      setIfChanged($('kpiContext'), 'textContent', String(s.speculativeHits || 0) + ' / ' + String(s.continuousSteps || 0) + ' nhịp');
 
       const list = $('turnList');
       const items = s.recentItems || [];
+      // Reuse rows by their displayed fields, not the timestamp alone.
+      const keys = items.map(it => JSON.stringify([
+        it.at, it.mode, it.audioSec, it.durationMs, it.text, it.reply,
+      ]));
+      if (renderedTurns && keys.length === renderedTurns.length &&
+          keys.every((key, i) => key === renderedTurns[i].key)) return;
       if (!items.length) {
+        renderedTurns = [];
         list.innerHTML = '<p class="empty">Chưa có lượt hội thoại nào trong phiên này.</p>';
-      } else {
-        list.replaceChildren(...items.map(it => {
-          const div = document.createElement('div');
-          div.className = 'turn';
-          const sm = document.createElement('small');
-          sm.textContent = [
-            (it.mode || 'agent').toUpperCase(),
-            it.audioSec ? (it.audioSec + 's thu âm') : 'Text',
-            (it.durationMs || 0) + 'ms',
-            new Date(it.at).toLocaleTimeString('vi-VN'),
-          ].join(' - ');
-          const u = document.createElement('div');
-          u.className = 'u';
-          u.textContent = 'Người dùng: ' + (it.text || '');
-          div.append(sm, u);
-          if (it.reply) {
-            const a = document.createElement('div');
-            a.className = 'a';
-            a.textContent = 'Skydive Agent: ' + it.reply;
-            div.append(a);
-          }
-          return div;
-        }));
+        return;
       }
+      const reusable = new Map();
+      for (const previous of renderedTurns || []) {
+        const rows = reusable.get(previous.key) || [];
+        rows.push(previous.element);
+        reusable.set(previous.key, rows);
+      }
+      const nextTurns = items.map((item, i) => ({
+        key: keys[i],
+        element: reusable.get(keys[i])?.shift() || makeTurnRow(item),
+      }));
+      list.replaceChildren(...nextTurns.map(row => row.element));
+      renderedTurns = nextTurns;
+    }
+
+    function makeTurnRow(it) {
+      const div = document.createElement('div');
+      div.className = 'turn';
+      const sm = document.createElement('small');
+      sm.textContent = [
+        (it.mode || 'agent').toUpperCase(),
+        it.audioSec ? (it.audioSec + 's thu âm') : 'Text',
+        (it.durationMs || 0) + 'ms',
+        new Date(it.at).toLocaleTimeString('vi-VN'),
+      ].join(' - ');
+      const u = document.createElement('div');
+      u.className = 'u';
+      u.textContent = 'Người dùng: ' + (it.text || '');
+      div.append(sm, u);
+      if (it.reply) {
+        const a = document.createElement('div');
+        a.className = 'a';
+        a.textContent = 'Skydive Agent: ' + it.reply;
+        div.append(a);
+      }
+      return div;
     }
 
     for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel']) {
-      $(id).addEventListener('input', () => { formDirty = true; });
+      $(id).addEventListener('input', () => { formDirty = true; formEditRevision++; });
     }
 
     async function pushQuickPref(patch, msgText) {
@@ -471,6 +522,10 @@
     $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Đã cập nhật tùy chọn tự nhấn Enter.');
 
     $('saveSettingsBtn').onclick = async () => {
+      if (savePending) return;
+      savePending = true;
+      $('saveSettingsBtn').disabled = true;
+      const submittedRevision = formEditRevision;
       try {
         const next = await apiPost('/api/settings', {
           provider: $('provider').value,
@@ -480,11 +535,15 @@
           openaiVisionModel: $('openaiVisionModel').value,
           codexCliModel: $('codexCliModel').value,
         });
-        formDirty = false;
+        const unchanged = formEditRevision === submittedRevision;
+        if (unchanged) formDirty = false;
         render(next);
-        showNotice('Đã lưu cấu hình Provider thành công.');
+        showNotice(unchanged ? 'Đã lưu cấu hình Provider thành công.' : 'Đã lưu bản trước; bạn còn thay đổi chưa lưu.');
       } catch (err) {
         showNotice(err.message, true);
+      } finally {
+        savePending = false;
+        $('saveSettingsBtn').disabled = false;
       }
     };
 
@@ -515,59 +574,136 @@
       }
     };
 
+    window.addEventListener('pagehide', cancelWebMic);
     $('webMicBtn').onclick = async () => {
-      if (webRec && webRec.state === 'recording') {
-        webRec.stop();
+      const active = webMicSession;
+      if (active) {
+        if (active.recorder?.state === 'recording') {
+          $('webMicBtn').disabled = true;
+          active.stopRequested = true;
+          try { active.recorder.stop(); }
+          catch { cancelWebMic(); showNotice('Không dừng được bản ghi.', true); }
+        }
         return;
       }
       if (!navigator.mediaDevices?.getUserMedia) {
         showNotice('Trình duyệt không hỗ trợ thu âm trực tiếp - hãy bấm phím F9 từ khay hệ thống.', true);
         return;
       }
+      const session = { abort: new AbortController(), chunks: [], stream: null, recorder: null };
+      webMicSession = session;
+      $('webMicBtn').disabled = true;
       try {
-        webStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        webChunks = [];
-        webRec = new MediaRecorder(webStream);
-        webRec.ondataavailable = e => { if (e.data && e.data.size > 0) webChunks.push(e.data); };
-        webRec.onstop = async () => {
-          const sec = Math.max(0.5, Math.round(((Date.now() - webStartMs) / 1000) * 10) / 10);
-          try { webStream?.getTracks().forEach(t => t.stop()); } catch {}
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (webMicSession !== session) { stopWebTracks(stream); return; }
+        session.stream = stream;
+        const recorder = new MediaRecorder(stream);
+        session.recorder = recorder;
+        const onUnexpectedEnd = () => {
+          if (webMicSession !== session || session.stopRequested) return;
+          cancelWebMic();
+          showNotice('Mic đã ngắt. Chưa gửi bản ghi.', true);
+        };
+        for (const track of stream.getTracks()) {
+          track.addEventListener?.('ended', onUnexpectedEnd, { once: true });
+        }
+        recorder.ondataavailable = e => {
+          if (webMicSession === session && e.data?.size > 0) session.chunks.push(e.data);
+        };
+        recorder.onerror = () => {
+          if (webMicSession !== session) return;
+          cancelWebMic();
+          showNotice('Lỗi thu âm trên trình duyệt.', true);
+        };
+        const started = Date.now();
+        recorder.onstop = async () => {
+          if (webMicSession !== session) return;
+          if (!session.stopRequested) { onUnexpectedEnd(); return; }
+          stopWebTracks(stream);
+          session.stream = null;
           $('webMicBtn').textContent = 'Đang nhận diện...';
           $('webMicBtn').disabled = true;
           try {
-            const blob = new Blob(webChunks, { type: webRec.mimeType || 'audio/webm' });
+            const type = recorder.mimeType || 'audio/webm';
+            const body = new Blob(session.chunks, { type });
+            session.chunks.length = 0;
+            const sec = Math.max(0.5, Math.round(((Date.now() - started) / 1000) * 10) / 10);
             const r = await fetch('/api/voice/transcribe', {
               method: 'POST',
               headers: {
                 'X-Skydive-Token': TOKEN,
-                'Content-Type': blob.type || 'audio/webm',
+                'Content-Type': type,
                 'X-Audio-Sec': String(sec),
                 'X-Voice-Mode': 'ask',
               },
-              body: blob,
+              body,
+              signal: session.abort.signal,
             });
             const d = await r.json();
             if (!r.ok) throw new Error(d.error || 'Lỗi nhận diện');
-            showNotice('Đã nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Trả lời: ' + d.reply) : ''));
+            if (webMicSession === session) {
+              showNotice('Đã nghe: "' + (d.text || '') + '"' + (d.reply ? (' -> Trả lời: ' + d.reply) : ''));
+            }
           } catch (err) {
-            showNotice(err.message, true);
+            if (webMicSession === session) showNotice(err.message, true);
           } finally {
-            $('webMicBtn').textContent = 'Thu âm thử trên Web';
-            $('webMicBtn').disabled = false;
+            if (webMicSession === session) {
+              webMicSession = null;
+              resetWebMicButton();
+            }
           }
         };
-        webStartMs = Date.now();
-        webRec.start();
+        recorder.start();
         $('webMicBtn').textContent = 'Dừng & Gửi ngay';
+        $('webMicBtn').disabled = false;
       } catch (err) {
+        if (webMicSession !== session) return;
+        cancelWebMic();
         showNotice('Không mở được Microphone trên trình duyệt: ' + err.message, true);
       }
     };
 
-    const es = new EventSource('/api/events');
-    es.onmessage = ev => {
-      try { render(JSON.parse(ev.data)); } catch {}
-    };
+    let statusStream = null;
+    let statusRetryTimer = null;
+    let statusRetryCount = 0;
+    const statusRetryDelays = [1000, 2000, 4000, 8000, 15000];
+
+    function connectStatusStream() {
+      if (statusStream || statusRetryTimer !== null) return;
+      const source = new EventSource('/api/events');
+      statusStream = source;
+      source.onopen = () => {
+        if (statusStream === source) statusRetryCount = 0;
+      };
+      source.onmessage = ev => {
+        if (statusStream !== source) return;
+        try { render(JSON.parse(ev.data)); } catch {}
+      };
+      source.onerror = () => {
+        // While CONNECTING the browser is already doing its own retry.
+        if (statusStream !== source || source.readyState !== EventSource.CLOSED) return;
+        statusStream = null;
+        const delay = statusRetryDelays[statusRetryCount++];
+        if (delay === undefined) return;
+        statusRetryTimer = setTimeout(() => {
+          statusRetryTimer = null;
+          connectStatusStream();
+        }, delay);
+      };
+    }
+
+    window.addEventListener('pagehide', () => {
+      const source = statusStream;
+      statusStream = null;
+      source?.close();
+      if (statusRetryTimer !== null) clearTimeout(statusRetryTimer);
+      statusRetryTimer = null;
+      statusRetryCount = 0;
+    });
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) connectStatusStream();
+    });
+    connectStatusStream();
   </script>
 </body>
 </html>
