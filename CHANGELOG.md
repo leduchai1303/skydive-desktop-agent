@@ -41,6 +41,10 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 - Skip the transcription request when manual Stop yields an empty recording. Keep the last chunk if it arrives before the recorder stop event; if the page closes first, discard the late chunk and do not upload.
 - Evidence: mocked tests for all three paths. The in-flight abort fixture now includes nonempty audio so it still exercises an actual pending request. No real microphone or provider used.
 
+### Shared settings status snapshot
+- A successful settings edit or session clear now builds and encodes its status once, reusing the result for the HTTP response and any open event streams. With at least one subscriber this removes one of two status builds and JSON serializations per edit or clear, without changing either protocol.
+- Evidence: a loopback integration test verifies that both routes send identical JSON bytes to the HTTP caller and an open status subscriber. This is a work-count result, not a timing or Windows throughput claim.
+
 ### Verification
 - `npm run check` and `git diff --check` passed.
-- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 21 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 22 checks passed. Normal `node --test` does not run the optional upstream comparison.
+- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 22 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 23 checks passed. Normal `node --test` does not run the optional upstream comparison.

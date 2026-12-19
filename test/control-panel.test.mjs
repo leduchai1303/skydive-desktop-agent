@@ -129,6 +129,47 @@ test('settings changes apply only after validation and a successful save',
   assert.equal(JSON.parse(await readFile(path, 'utf8')).hotkeyEnabled, !original);
 });
 
+test('settings and session clear send identical snapshots to HTTP and subscribers',
+  { timeout: 5000 }, async t => {
+  const { base } = await start(t);
+  const html = await (await fetch(base)).text();
+  const token = html.match(/const TOKEN\s*=\s*['"]([^'"]+)/)?.[1];
+  const controller = new AbortController();
+  const eventStream = await fetch(base + '/api/events', { signal: controller.signal });
+  const stream = eventStream.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = '';
+  async function nextEvent() {
+    while (!buffered.includes('\n\n')) {
+      const next = await stream.read();
+      assert.equal(next.done, false);
+      buffered += decoder.decode(next.value, { stream: true });
+    }
+    const cut = buffered.indexOf('\n\n');
+    const event = buffered.slice(0, cut);
+    buffered = buffered.slice(cut + 2);
+    assert.match(event, /^data: /);
+    return event.slice(6);
+  }
+  try {
+    await nextEvent(); // Discard connection snapshot.
+    for (const [path, body] of [['settings', { hotkeyPreset: 'Alt+Q' }], ['session/clear', {}]]) {
+      const response = await fetch(base + '/api/' + path, {
+        method: 'POST',
+        headers: {'X-Skydive-Token': token, 'Content-Type': 'application/json'},
+        body: JSON.stringify(body),
+      });
+      assert.equal(response.status, 200);
+      const json = await response.text();
+      assert.equal(await nextEvent(), json);
+      assert.equal(JSON.parse(json).hotkeyPreset, 'Alt+Q');
+    }
+  } finally {
+    controller.abort();
+    await stream.cancel().catch(() => {});
+  }
+});
+
 test('limits status streams and releases a slot when a client disconnects',
   { timeout: 8000 }, async t => {
   const { base } = await start(t);

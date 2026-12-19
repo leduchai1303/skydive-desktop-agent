@@ -236,9 +236,9 @@ function buildStatusPayload() {
   };
 }
 
-function broadcastStatus() {
+function broadcastStatus(encodedStatus) {
   if (sseClients.size === 0) return;
-  const msg = `data: ${JSON.stringify(buildStatusPayload())}\n\n`;
+  const msg = `data: ${encodedStatus ?? JSON.stringify(buildStatusPayload())}\n\n`;
   for (const res of sseClients) {
     if (res.destroyed || res.writableEnded) {
       sseClients.delete(res);
@@ -254,7 +254,11 @@ function broadcastStatus() {
 }
 
 function sendJson(res, status, obj) {
-  const buf = Buffer.from(JSON.stringify(obj), 'utf8');
+  sendJsonText(res, status, JSON.stringify(obj));
+}
+
+function sendJsonText(res, status, json) {
+  const buf = Buffer.from(json, 'utf8');
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(buf.length),
@@ -1312,8 +1316,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     settings = next;
-    broadcastStatus();
-    sendJson(res, 200, buildStatusPayload());
+    const snapshot = JSON.stringify(buildStatusPayload());
+    broadcastStatus(snapshot);
+    sendJsonText(res, 200, snapshot);
     return;
   }
 
@@ -1322,8 +1327,9 @@ const server = http.createServer(async (req, res) => {
     runtimeStats.sessionTurns = [];
     runtimeStats.recentItems = [];
     runtimeStats.lastItem = null;
-    broadcastStatus();
-    sendJson(res, 200, buildStatusPayload());
+    const snapshot = JSON.stringify(buildStatusPayload());
+    broadcastStatus(snapshot);
+    sendJsonText(res, 200, snapshot);
     return;
   }
 
