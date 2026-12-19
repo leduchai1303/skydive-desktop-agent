@@ -43,7 +43,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 
 ### Shared settings status snapshot
 - A successful settings edit or session clear now builds and encodes its status once, reusing the result for the HTTP response and any open event streams. With at least one subscriber this removes one of two status builds and JSON serializations per edit or clear, without changing either protocol.
-- Evidence: a loopback integration test verifies that both routes send identical JSON bytes to the HTTP caller and an open status subscriber. This is a work-count result, not a timing or Windows throughput claim.
+- Evidence: both routes send identical JSON bytes to the HTTP caller and an open status subscriber. In a separate ChatGPT QA loopback benchmark on Linux with Node 24.24.0 (2,800 measured requests per version), median time to receive both HTTP and SSE fell from 0.2043 to 0.1798 ms for session clear; p95 moved from 0.7334 to 0.6148 ms. Medians improved in all four paired runs; p95 improved in three of four. This is not Windows or desktop-action timing.
 
 ### Connection state indicator
 - Show an accessible connection indicator for connecting, live, retrying, and unavailable states. A successful socket open alone does not mark the display live: a valid snapshot must arrive, and old values remain visible with a stale-data label on connection loss.
