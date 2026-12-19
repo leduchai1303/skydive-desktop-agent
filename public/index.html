@@ -552,12 +552,17 @@
     };
 
     $('clearSessionBtn').onclick = async () => {
+      const button = $('clearSessionBtn');
+      if (button.disabled) return;
+      button.disabled = true;
       try {
         const next = await apiPost('/api/session/clear', {});
         render(next);
         showNotice('Đã xóa bộ nhớ ngữ cảnh phiên.');
       } catch (err) {
         showNotice(err.message, true);
+      } finally {
+        button.disabled = false;
       }
     };
 

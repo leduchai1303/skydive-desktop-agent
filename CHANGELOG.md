@@ -60,3 +60,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Oversized web microphone recordings
 - After Stop and the final recording chunk, reject web recordings above the existing 25 MiB server cap before combining or sending the chunks. Microphone tracks are released, and the panel asks for a shorter recording. This does not change how long the browser records or prevent allocations inside its recorder.
 - Evidence: a mocked recording one byte over the cap attempted an upload on the old version. With the fix it creates no combined Blob and calls no fetch; a second recording exactly at the cap still submits after track release. No real microphone or provider was used.
+
+### Repeated clicks on Clear history
+- Disable the panel's Clear button while its request is pending. Repeat clicks cannot send a second request that could clear newer entries; a deliberate later click still works. The button is restored on success or failure.
+- Evidence: delayed mocked requests sent twice before this change and once afterward. Both success and rejection restore the control and allow a later Clear. No backend behavior changed.

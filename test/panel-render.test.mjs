@@ -346,6 +346,59 @@ test('a delayed settings response preserves edits made after submission', async 
   assert.equal(btn.disabled, false);
 });
 
+for (const outcome of ['success', 'failure']) {
+  test('clear history ignores repeat clicks while pending and re-enables after ' + outcome, async () => {
+    const calls = [];
+    const { element, render } = mount(html, {
+      fetch: (path, req) => {
+        assert.equal(path, '/api/session/clear');
+        assert.equal(req.method, 'POST');
+        return new Promise((resolve, reject) => { calls.push({ resolve, reject }); });
+      },
+    });
+    const button = element('clearSessionBtn');
+    const clearResponse = () => ({
+      ok: true,
+      json: async () => ({ ok: true, stats: { recentItems: [] } }),
+    });
+    render(fixture);
+
+    const first = button.onclick();
+    const repeated = button.onclick();
+    assert.equal(calls.length, 1);
+    assert.equal(button.disabled, true);
+    await repeated;
+
+    if (outcome === 'success') calls[0].resolve(clearResponse());
+    else calls[0].reject(new Error('mock connection failure'));
+    await first;
+    assert.equal(button.disabled, false);
+    const alert = element('feedbackBox');
+    if (outcome === 'success') {
+      assert.match(alert.textContent, /Đã xóa/);
+      assert.equal(element('turnList').children.length, 0);
+    } else {
+      assert.equal(alert.className, 'notice err');
+      assert.match(alert.textContent, /mock connection failure/);
+      assert.equal(element('turnList').children.length, 1);
+    }
+
+    const update = structuredClone(fixture);
+    update.stats.recentItems[0].text = 'new item after first clear request';
+    render(update);
+    assert.match(element('turnList').children[0].children[1].textContent, /new item/);
+    assert.equal(calls.length, 1); // No duplicate left to clear the newer item.
+
+    const intentional = button.onclick();
+    assert.equal(button.disabled, true);
+    assert.equal(calls.length, 2);
+    calls[1].resolve(clearResponse());
+    await intentional;
+    assert.equal(button.disabled, false);
+    assert.equal(element('turnList').children.length, 0);
+  });
+}
+
 test('malformed or unconfirmed HTTP 200 keeps the unsaved form and shows an error', async () => {
   for (const json of [async () => { throw Error('truncated'); }, async () => ({})]) {
     const { render, element } = mount(html, { fetch: async () => ({ ok: true, json }) });
