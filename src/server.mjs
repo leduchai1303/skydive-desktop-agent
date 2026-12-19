@@ -182,6 +182,7 @@ const runtimeStats = {
   sessionTurns: [],
 };
 
+let historyGeneration = 0;
 const sseClients = new Set();
 
 function buildStatusPayload() {
@@ -1324,6 +1325,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && pathOnly === '/api/session/clear') {
     if (!verifyToken(req)) { sendJson(res, 403, { error: 'Invalid control token' }); return; }
+    historyGeneration += 1;
     runtimeStats.sessionTurns = [];
     runtimeStats.recentItems = [];
     runtimeStats.lastItem = null;
@@ -1335,6 +1337,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && pathOnly === '/api/voice/transcribe') {
     if (!verifyToken(req)) { sendJson(res, 403, { error: 'Invalid control token' }); return; }
+    const acceptedGeneration = historyGeneration;
     const t0 = Date.now();
     let rawBuf;
     try {
@@ -1375,19 +1378,22 @@ const server = http.createServer(async (req, res) => {
 
       const durationMs = Math.max(1, Date.now() - t0);
       if (!isSpeculative && cleanText.length > 0) {
-        const item = {
-          at: new Date().toISOString(),
-          text: cleanText,
-          reply: replyText,
-          mode: effMode,
-          audioSec,
-          durationMs,
-        };
         runtimeStats.totalCount += 1;
         runtimeStats.totalAudioSec = Math.round((runtimeStats.totalAudioSec + audioSec) * 10) / 10;
-        runtimeStats.lastItem = item;
-        runtimeStats.recentItems.unshift(item);
-        if (runtimeStats.recentItems.length > 12) runtimeStats.recentItems.length = 12;
+        // Keep the reply and lifetime counters, but do not restore history cleared during this request.
+        if (acceptedGeneration === historyGeneration) {
+          const item = {
+            at: new Date().toISOString(),
+            text: cleanText,
+            reply: replyText,
+            mode: effMode,
+            audioSec,
+            durationMs,
+          };
+          runtimeStats.lastItem = item;
+          runtimeStats.recentItems.unshift(item);
+          if (runtimeStats.recentItems.length > 12) runtimeStats.recentItems.length = 12;
+        }
         broadcastStatus();
       }
 

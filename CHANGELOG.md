@@ -52,3 +52,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Verification
 - `npm run check` and `git diff --check` passed.
 - `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 23 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 24 checks passed. Normal `node --test` does not run the optional upstream comparison.
+
+### Clear history during web voice requests
+- A successful history clear now prevents already accepted transcription requests from restoring the cleared local history when they finish. Their replies and lifetime counters still work as before, and later requests appear in history normally.
+- Evidence: an isolated Node regression proved the old behavior by clearing history while a synthetic web voice reply was held by a loopback fixture. It checks the response contract, lifetime counters, empty cleared history and normal post-clear history. No real microphone or external provider was used.

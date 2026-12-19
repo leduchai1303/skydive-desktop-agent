@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
 import { mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer, connect } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,14 +16,14 @@ async function unusedPort() {
   return port;
 }
 
-async function start(t, host = '127.0.0.1') {
+async function start(t, host = '127.0.0.1', env = {}) {
   const temp = await mkdtemp(join(tmpdir(), 'skydive-control-'));
   const port = await unusedPort();
   const data = join(temp, 'data');
   // No real keys, auth, audio, screenshots, provider traffic or desktop interaction.
   const child = spawn(process.execPath, ['src/server.mjs'], {
     env: { ...process.env, HOST: host, PORT: String(port), SKYDIVE_DATA_DIR: data,
-      CODEX_HOME: join(temp, 'no-auth'), OPENAI_API_KEY: '', SKYDIVE_PROVIDER: 'openai-api' },
+      CODEX_HOME: join(temp, 'no-auth'), OPENAI_API_KEY: '', SKYDIVE_PROVIDER: 'openai-api', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = once(child, 'exit');
@@ -169,6 +170,96 @@ test('settings and session clear send identical snapshots to HTTP and subscriber
     await stream.cancel().catch(() => {});
   }
 });
+
+test('a web voice reply already in flight cannot restore cleared history',
+  { timeout: 5000 }, async t => {
+    let transcriptions = 0;
+    let replies = 0;
+    let askStarted, releaseAsk;
+    const pendingAsk = new Promise(resolve => { askStarted = resolve; });
+    const allowAskReply = new Promise(resolve => { releaseAsk = resolve; });
+    const provider = createHttpServer((req, res) => {
+      req.resume();
+      req.on('end', async () => {
+        let data;
+        if (req.method === 'POST' && req.url === '/audio/transcriptions') {
+          data = { text: 'synthetic transcript ' + ++transcriptions };
+        } else if (req.method === 'POST' && req.url === '/chat/completions') {
+          const reply = ++replies;
+          if (reply === 1) {
+            askStarted();
+            await allowAskReply;
+          }
+          data = { choices: [{ message: { content: 'synthetic reply ' + reply } }] };
+        } else {
+          res.writeHead(404).end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data));
+      });
+    });
+    await new Promise((ok, fail) => provider.once('error', fail).listen(0, '127.0.0.1', ok));
+    t.after(() => {
+      releaseAsk();
+      provider.closeAllConnections();
+      return new Promise(ok => provider.close(ok));
+    });
+
+    const { base } = await start(t, '127.0.0.1', {
+      OPENAI_BASE_URL: 'http://127.0.0.1:' + provider.address().port,
+      OPENAI_API_KEY: 'synthetic-test-fixture-only',
+      STT_LANGUAGE: 'en',
+      NODE_USE_ENV_PROXY: '0',
+      NO_PROXY: '127.0.0.1',
+      NODE_OPTIONS: '',
+    });
+    const html = await (await fetch(base, { signal: t.signal })).text();
+    const token = html.match(/const TOKEN\s*=\s*['"]([^'"]+)/)?.[1];
+    assert.ok(token);
+    const transcribe = async () => {
+      const response = await fetch(base + '/api/voice/transcribe', {
+        method: 'POST',
+        headers: { 'X-Skydive-Token': token, 'Content-Type': 'audio/webm',
+          'X-Voice-Mode': 'ask', 'X-Audio-Sec': '1.5' },
+        body: Buffer.alloc(128),
+        signal: t.signal,
+      });
+      assert.equal(response.status, 200);
+      const { durationMs, ...data } = await response.json();
+      assert.ok(durationMs >= 1);
+      return data;
+    };
+    const status = async () => (await (await fetch(base + '/api/status', { signal: t.signal })).json()).stats;
+    const expectedVoice = n => ({
+      ok: true, speculative: false, text: 'synthetic transcript ' + n, reply: 'synthetic reply ' + n,
+      mode: 'ask', autoEnter: false, audioSec: 1.5,
+    });
+
+    const stale = transcribe();
+    await Promise.race([pendingAsk, stale.then(() => assert.fail('ask response was not held'))]);
+    const cleared = await fetch(base + '/api/session/clear', {
+      method: 'POST', headers: { 'X-Skydive-Token': token }, signal: t.signal,
+    });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual((await cleared.json()).stats.recentItems, []);
+    releaseAsk();
+
+    assert.deepEqual(await stale, expectedVoice(1));
+    const afterStale = await status();
+    assert.deepEqual(afterStale.recentItems, []);
+    assert.deepEqual(afterStale.sessionTurns, []);
+    assert.equal(afterStale.lastItem, null);
+    assert.equal(afterStale.totalCount, 1);
+    assert.equal(afterStale.totalAudioSec, 1.5);
+
+    assert.deepEqual(await transcribe(), expectedVoice(2));
+    const fresh = await status();
+    assert.deepEqual(fresh.recentItems.map(item => item.text), ['synthetic transcript 2']);
+    assert.equal(fresh.lastItem.reply, 'synthetic reply 2');
+    assert.deepEqual(fresh.sessionTurns, []);
+    assert.equal(fresh.totalCount, 2);
+    assert.equal(fresh.totalAudioSec, 3);
+  });
 
 test('limits status streams and releases a slot when a client disconnects',
   { timeout: 8000 }, async t => {
