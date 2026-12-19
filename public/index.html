@@ -151,7 +151,7 @@
       color: #fff;
     }
     button.primary:hover { background: var(--accent-strong); }
-    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    button:disabled, #retryStatusBtn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
     .notice {
       margin-top: 14px;
       padding: 10px 13px;
@@ -227,6 +227,7 @@
       </div>
       <span id="providerBadge" class="badge"></span>
       <span id="connectionStatus" role="status" aria-live="polite" aria-atomic="true"></span>
+      <button id="retryStatusBtn" type="button" hidden aria-disabled="true" aria-describedby="connectionStatus">Thử kết nối lại</button>
     </header>
 
     <div class="grid">
@@ -720,14 +721,21 @@
       connecting: 'Đang kết nối…',
       live: 'Đang cập nhật trực tiếp',
       retrying: 'Đang thử kết nối lại…',
-      unavailable: 'Không thể kết nối. Hãy tải lại trang.',
+      unavailable: 'Không thể kết nối. Hãy thử kết nối lại hoặc tải lại trang.',
     };
     let connectionState;
+    const retryStatusButton = $('retryStatusBtn');
 
     function showConnection(state) {
       connectionState = state;
       const stale = latestState && state !== 'live' ? ' Đang hiển thị dữ liệu cũ.' : '';
       setIfChanged($('connectionStatus'), 'textContent', connectionLabels[state] + stale);
+      if (state === 'unavailable') setIfChanged(retryStatusButton, 'hidden', false);
+      // Once visible, keep the control focusable while it is unavailable for activation.
+      const disabled = state === 'unavailable' ? 'false' : 'true';
+      if (retryStatusButton.getAttribute('aria-disabled') !== disabled) {
+        retryStatusButton.setAttribute('aria-disabled', disabled);
+      }
     }
 
     function isStatusSnapshot(data) {
@@ -781,6 +789,12 @@
         }, delay);
       };
     }
+
+    retryStatusButton.onclick = () => {
+      if (connectionState !== 'unavailable' || statusStream || statusRetryTimer !== null) return;
+      statusRetryCount = 0;
+      connectStatusStream();
+    };
 
     window.addEventListener('pagehide', () => {
       const source = statusStream;

@@ -76,3 +76,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Rapid edits to quick preferences
 - A reply for an earlier change to the same quick preference no longer replaces the newer choice or notice. Each current reply updates only its own quick control (and the dependent Auto Enter guard for voice mode); a current error is still shown, including for a different control, and an earlier success does not hide newer feedback.
 - Evidence: mocked reverse-order successes and late errors reproduced the old behavior, and an unrelated reply no longer redraws other settings. The server still decides write order; the panel does not cancel requests or guess whether a failed request was saved.
+
+### Manually reconnect the status panel
+- When automatic status retries run out, use the new retry button to start another finite sequence without reloading or losing unsaved settings. Recovery still requires a valid status snapshot; clicking again while a connection or retry is pending does not open another stream.
+- Evidence: mocked retry exhaustion, repeated activation, invalid and valid status frames, another exhaustion and a later successful retry. The button uses native markup and stays focusable after it appears; real keyboard and assistive-technology behavior was not tested.

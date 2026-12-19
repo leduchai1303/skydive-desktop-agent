@@ -13,6 +13,7 @@ function mount(source = html, globals = {}) {
       this.id = id;
       this.children = [];
       this.events = Object.create(null);
+      this.attributes = new Map();
       for (const [key, initial] of Object.entries({
         textContent: '', className: '', innerHTML: '', value: '', checked: false, disabled: false,
       })) {
@@ -24,6 +25,8 @@ function mount(source = html, globals = {}) {
       }
     }
     addEventListener(name, fn) { this.events[name] = fn; }
+    getAttribute(name) { return this.attributes.get(name) ?? null; }
+    setAttribute(name, value) { this.attributes.set(name, String(value)); }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { counts.listReplacements++; this.children = children; }
   }
@@ -734,6 +737,78 @@ test('status stream retries only terminal errors, and stops after its retry budg
   streams.at(-1).onmessage({ data: snapshot(999) });
   assert.match(status.textContent, /Không thể kết nối.*dữ liệu cũ/i);
   assert.equal(element('kpiCount').textContent, '7');
+});
+
+test('manual status retry starts one finite attempt, preserving an unsaved draft', () => {
+  const { streams, timers, run, element } = mockStatusStream();
+  const status = element('connectionStatus');
+  const retry = element('retryStatusBtn');
+  retry.hidden = true; // Mirror the native hidden attribute in this DOM mock.
+  retry.onclick?.();
+  assert.equal(streams.length, 1);
+  streams[0].onmessage({ data: snapshot(7) });
+  const draft = element('openaiVisionModel');
+  draft.value = 'unsaved model edit';
+  draft.events.input();
+
+  const terminal = () => {
+    const stream = streams.at(-1);
+    stream.readyState = 2;
+    stream.onerror();
+  };
+  const delays = [1000, 2000, 4000, 8000, 15000];
+  for (const delay of delays) {
+    terminal();
+    assert.equal(run(), delay);
+  }
+  terminal();
+  assert.equal(streams.length, 6);
+  assert.equal(timers.size, 0);
+  assert.equal(retry.hidden, false);
+  const markup = html.match(/<button[^>]*id="retryStatusBtn"[^>]*>/)?.[0];
+  assert.match(markup, /type="button"/);
+  assert.match(markup, /\shidden(?=\s|>)/);
+  assert.match(markup, /aria-describedby="connectionStatus"/);
+  assert.doesNotMatch(markup, /\sdisabled(?=\s|>)/);
+  assert.equal(retry.getAttribute('aria-disabled'), 'false');
+  assert.match(status.textContent, /Không thể kết nối.*dữ liệu cũ/);
+
+  retry.onclick();
+  retry.onclick();
+  assert.equal(streams.length, 7);
+  assert.equal(timers.size, 0);
+  assert.equal(retry.hidden, false);
+  assert.equal(retry.disabled, false);
+  assert.equal(retry.getAttribute('aria-disabled'), 'true');
+  assert.match(status.textContent, /Đang kết nối.*dữ liệu cũ/);
+  streams.at(-1).onmessage({ data: '{' });
+  assert.match(status.textContent, /Đang kết nối.*dữ liệu cũ/);
+  assert.equal(element('kpiCount').textContent, '7');
+  assert.equal(draft.value, 'unsaved model edit');
+
+  for (const delay of delays) {
+    terminal();
+    retry.onclick(); // No second stream or timer while automatic retry is pending.
+    assert.equal(timers.size, 1);
+    assert.equal(run(), delay);
+  }
+  terminal();
+  assert.equal(streams.length, 12);
+  assert.equal(timers.size, 0);
+  assert.equal(retry.getAttribute('aria-disabled'), 'false');
+
+  retry.onclick();
+  assert.equal(streams.length, 13);
+  streams.at(-1).onmessage({ data: snapshot(8, { provider: { ...fixture.provider, openaiVisionModel: 'server model' } }) });
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
+  assert.equal(draft.value, 'unsaved model edit');
+  assert.equal(element('kpiCount').textContent, '8');
+  assert.equal(retry.hidden, false);
+  assert.equal(retry.disabled, false);
+  assert.equal(retry.getAttribute('aria-disabled'), 'true');
+  retry.onclick();
+  assert.equal(streams.length, 13);
+  assert.equal(timers.size, 0);
 });
 
 test('connections without a usable snapshot do not reset the status retry budget', () => {
