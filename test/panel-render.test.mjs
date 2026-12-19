@@ -1,0 +1,405 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+
+function mount(source = html, globals = {}) {
+  const byId = new Map();
+  const counts = { created: 0, listReplacements: 0, writes: 0 };
+  class Element {
+    constructor(id = '') {
+      this.id = id;
+      this.children = [];
+      this.events = Object.create(null);
+      for (const [key, initial] of Object.entries({
+        textContent: '', className: '', innerHTML: '', value: '', checked: false, disabled: false,
+      })) {
+        let value = initial;
+        Object.defineProperty(this, key, {
+          get: () => value,
+          set: v => { counts.writes++; value = v; if (key === 'innerHTML') this.children = []; },
+        });
+      }
+    }
+    addEventListener(name, fn) { this.events[name] = fn; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { counts.listReplacements++; this.children = children; }
+  }
+  const element = id => {
+    if (!byId.has(id)) byId.set(id, new Element(id));
+    return byId.get(id);
+  };
+  const document = {
+    getElementById: element,
+    createElement: () => { counts.created++; return new Element(); },
+  };
+  class EventSource { close() {} }
+  const script = source.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.ok(script);
+  const events = {};
+  const window = {
+    addEventListener(name, fn) {
+      const previous = events[name];
+      events[name] = (...args) => { previous?.(...args); fn(...args); };
+    },
+  };
+  const render = runInNewContext(script + '\nrender;', {
+    document, EventSource, window, AbortController, Blob, ...globals,
+  });
+  return { render, element, counts, events };
+}
+
+const fixture = {
+  provider: { ready: true, resolved: 'openai-api', openaiVisionModel: 'mock' },
+  stats: {
+    recentItems: [{
+      at: '2026-12-12T00:00:00.000Z', text: 'synthetic', reply: 'done', mode: 'agent',
+      durationMs: 55, audioSec: 0,
+    }],
+  },
+};
+
+test('same history keeps DOM nodes while counters update', () => {
+  const { render, element, counts } = mount();
+  render(fixture);
+  const retained = element('turnList').children[0];
+  const initialCreations = counts.created;
+  render({ ...fixture, stats: { ...structuredClone(fixture.stats), totalCount: 4 } });
+  assert.equal(element('kpiCount').textContent, '4');
+  assert.equal(element('turnList').children[0], retained);
+  assert.equal(counts.created, initialCreations);
+  assert.equal(counts.listReplacements, 1);
+});
+
+test('edited reply with identical timestamp renders; clear resets the list', () => {
+  const { render, element } = mount();
+  render(fixture);
+  const update = structuredClone(fixture);
+  update.stats.recentItems[0].reply = 'correction';
+  render(update);
+  assert.equal(element('turnList').children[0].children[2].textContent, 'Skydive Agent: correction');
+  render({ ...fixture, stats: { recentItems: [] } });
+  assert.equal(element('turnList').children.length, 0);
+  assert.match(element('turnList').innerHTML, /Chưa có lượt/);
+  render(fixture);
+  assert.equal(element('turnList').children.length, 1);
+});
+
+test('one new history row reuses older rows, including duplicate display values', () => {
+  const { render, element, counts } = mount();
+  const original = fixture.stats.recentItems[0];
+  const list = element('turnList');
+  render({ ...fixture, stats: { recentItems: [original, { ...original }] } });
+  const [oldA, oldB] = list.children;
+  const before = counts.created;
+  assert.notEqual(oldA, oldB);
+  render({ ...fixture, stats: { recentItems: [{ ...original, text: 'new' }, original, { ...original }] } });
+  assert.equal(counts.created - before, 4);
+  assert.equal(list.children[1], oldA);
+  assert.equal(list.children[2], oldB);
+  assert.equal(list.children[0].children[1].textContent, 'Người dùng: new');
+  render({ ...fixture, stats: { recentItems: [original] } });
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0], oldA);
+});
+
+test('identical state avoids redundant writes and preserves a dirty settings field', () => {
+  const { render, element, counts } = mount();
+  render(fixture);
+  const firstWrites = counts.writes;
+  render(structuredClone(fixture));
+  assert.equal(counts.writes, firstWrites);
+  const field = element('openaiVisionModel');
+  field.value = 'unsaved';
+  field.events.input();
+  render({ ...fixture, provider: { ...fixture.provider, openaiVisionModel: 'elsewhere' } });
+  assert.equal(field.value, 'unsaved');
+});
+
+test('web mic releases a late permission result after pagehide', async () => {
+  let grant;
+  let requests = 0;
+  let stopped = 0;
+  let created = 0;
+  const permission = new Promise(resolve => { grant = resolve; });
+  const { element, events } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: () => { requests++; return permission; } } },
+    MediaRecorder: class { constructor() { created++; } },
+  });
+  const btn = element('webMicBtn');
+  const first = btn.onclick();
+  await btn.onclick();
+  assert.equal(requests, 1);
+  events.pagehide();
+  grant({ getTracks: () => [{ stop() { stopped++; } }] });
+  await first;
+  assert.equal(stopped, 1);
+  assert.equal(created, 0);
+});
+
+test('web mic releases tracks if recorder setup throws, even with several tracks', async () => {
+  const stops = [];
+  const { element } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [
+        { stop() { stops.push(1); throw Error('mock first track'); } },
+        { stop() { stops.push(2); } },
+      ],
+    }) } },
+    MediaRecorder: class { constructor() { throw Error('mock recorder'); } },
+  });
+  await element('webMicBtn').onclick();
+  assert.deepEqual(stops, [1, 2]);
+  assert.equal(element('webMicBtn').disabled, false);
+  assert.match(element('feedbackBox').textContent, /mock recorder/);
+});
+
+test('web mic explicit submit sends once after releasing tracks', async () => {
+  let instance;
+  let stops = 0;
+  let requests = 0;
+  const { element } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [{ stop() { stops++; } }],
+    }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; return (this.finished = this.onstop()); }
+    },
+    fetch: async (_path, req) => {
+      assert.equal(stops, 1);
+      assert.equal(req.signal.aborted, false);
+      assert.equal(req.body.size, 3);
+      requests++;
+      return { ok: true, json: async () => ({ text: 'mock' }) };
+    },
+  });
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  instance.ondataavailable({ data: new Blob(['123']) });
+  await btn.onclick();
+  await instance.finished;
+  assert.equal(requests, 1);
+  assert.equal(btn.disabled, false);
+  assert.match(element('feedbackBox').textContent, /mock/);
+});
+
+test('leaving page aborts pending transcription and ignores its late result', async () => {
+  let instance;
+  let signal;
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const { element, events } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; this.finished = this.onstop(); }
+    },
+    fetch: async (_path, req) => { signal = req.signal; return pending; },
+  });
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  await btn.onclick();
+  assert.equal(signal.aborted, false);
+  events.pagehide();
+  assert.equal(signal.aborted, true);
+  finish({ ok: true, json: async () => ({ text: 'stale' }) });
+  await instance.finished;
+  assert.equal(btn.disabled, false);
+  assert.doesNotMatch(element('feedbackBox').textContent, /stale/);
+});
+
+test('a delayed settings response preserves edits made after submission', async () => {
+  let finish;
+  let requests = 0;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const { render, element } = mount(html, {
+    fetch: async () => { requests++; return pending; },
+  });
+  render(fixture);
+  const btn = element('saveSettingsBtn');
+  const field = element('openaiVisionModel');
+  field.value = 'first';
+  field.events.input();
+  const sent = btn.onclick();
+  await btn.onclick();
+  assert.equal(requests, 1);
+  field.value = 'second';
+  field.events.input();
+  finish({ ok: true, json: async () => ({ ...fixture, ok: true,
+    provider: { ...fixture.provider, openaiVisionModel: 'first' } }) });
+  await sent;
+  assert.equal(field.value, 'second');
+  assert.match(element('feedbackBox').textContent, /chưa lưu/);
+  render(fixture);
+  assert.equal(field.value, 'second');
+  assert.equal(btn.disabled, false);
+});
+
+test('malformed or unconfirmed HTTP 200 keeps the unsaved form and shows an error', async () => {
+  for (const json of [async () => { throw Error('truncated'); }, async () => ({})]) {
+    const { render, element } = mount(html, { fetch: async () => ({ ok: true, json }) });
+    render({ ...fixture, stats: { ...fixture.stats, totalCount: 4 } });
+    const field = element('openaiVisionModel');
+    field.value = 'unsaved';
+    field.events.input();
+    await element('saveSettingsBtn').onclick();
+    assert.equal(field.value, 'unsaved');
+    assert.equal(element('kpiCount').textContent, '4');
+    assert.match(element('feedbackBox').className, /err/);
+    assert.doesNotMatch(element('feedbackBox').textContent, /thành công/);
+  }
+});
+
+test('unexpected microphone track ending resets the UI and does not send audio', async () => {
+  let instance;
+  let ended;
+  let sends = 0;
+  let stopped = 0;
+  let sessions = 0;
+  const { element } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [{
+        addEventListener(_name, fn) { ended = fn; },
+        stop() { stopped++; },
+      }],
+    }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; sessions++; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; this.finished = this.onstop(); }
+    },
+    fetch: async () => { sends++; throw Error('must not send'); },
+  });
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  const stale = ended;
+  ended();
+  await instance.finished;
+  assert.equal(sends, 0);
+  assert.equal(stopped, 1);
+  assert.equal(btn.disabled, false);
+  assert.match(element('feedbackBox').textContent, /Mic đã ngắt/);
+  await btn.onclick();
+  stale();
+  assert.equal(sessions, 2);
+  assert.equal(instance.state, 'recording');
+});
+
+function mockStatusStream() {
+  const streams = [];
+  const timers = new Map();
+  let nextId = 0;
+  class EventSource {
+    static CLOSED = 2;
+    constructor() { this.readyState = 0; streams.push(this); }
+    close() { this.readyState = 2; this.closed = true; }
+  }
+  const ui = mount(html, {
+    EventSource,
+    setTimeout(fn, delay) { timers.set(++nextId, { fn, delay }); return nextId; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  const run = () => {
+    const [id, step] = timers.entries().next().value;
+    timers.delete(id);
+    step.fn();
+    return step.delay;
+  };
+  return { ...ui, run, streams, timers };
+}
+
+test('status stream retries only terminal errors, and stops after its retry budget', () => {
+  const { streams, timers, run } = mockStatusStream();
+  streams[0].onerror();
+  assert.equal(timers.size, 0);
+  for (const delay of [1000, 2000, 4000, 8000, 15000]) {
+    const active = streams.at(-1);
+    active.readyState = 2;
+    active.onerror();
+    active.onerror(); // no duplicate timer for the same closed stream
+    assert.equal(timers.size, 1);
+    assert.equal(run(), delay);
+  }
+  streams.at(-1).readyState = 2;
+  streams.at(-1).onerror();
+  assert.equal(timers.size, 0);
+  assert.equal(streams.length, 6);
+});
+
+test('status stream resets delay on reconnect and clears stale work on pagehide', () => {
+  const { streams, timers, run, events, element } = mockStatusStream();
+  const first = streams[0];
+  first.readyState = 2;
+  first.onerror();
+  assert.equal(run(), 1000);
+  const current = streams.at(-1);
+  current.onopen();
+  current.onmessage({ data: JSON.stringify({ stats: { totalCount: 2 } }) });
+  first.onmessage({ data: JSON.stringify({ stats: { totalCount: 999 } }) });
+  assert.equal(element('kpiCount').textContent, '2');
+  current.readyState = 2;
+  current.onerror();
+  assert.equal([...timers.values()][0].delay, 1000);
+  events.pagehide();
+  assert.equal(timers.size, 0);
+  events.pageshow({ persisted: true });
+  assert.equal(streams.length, 3);
+  events.pagehide();
+  assert.equal(streams.at(-1).closed, true);
+});
+
+if (process.env.PANEL_BENCH_BASELINE_HTML) {
+  test('synthetic control-panel work comparison', () => {
+    const oldHtml = readFileSync(process.env.PANEL_BENCH_BASELINE_HTML, 'utf8');
+    const burst = Array.from({ length: 100 }, (_, i) => ({
+      ...fixture,
+      stats: {
+        totalCount: i,
+        recentItems: Array.from({ length: 10 }, (_, row) => ({
+          ...fixture.stats.recentItems[0], text: 'Sample ' + row,
+        })),
+      },
+    }));
+    function getCounts(source) {
+      const m = mount(source);
+      for (const event of burst) m.render(event);
+      assert.equal(m.element('kpiCount').textContent, '99');
+      assert.equal(m.element('turnList').children.length, 10);
+      return m.counts;
+    }
+    const before = getCounts(oldHtml);
+    const after = getCounts(html);
+    console.log(JSON.stringify({ events: burst.length, historyRows: 10, before, after }));
+    assert.ok(after.created < before.created);
+    assert.ok(after.writes < before.writes);
+  });
+}
+
+
+if (process.env.PANEL_BENCH_CHURN_BASELINE_HTML) {
+  test('synthetic rolling history keeps old nodes without changing values or order', () => {
+    const oldHtml = readFileSync(process.env.PANEL_BENCH_CHURN_BASELINE_HTML, 'utf8');
+    const exercise = source => {
+      const ui = mount(source);
+      let recentItems = [];
+      for (let i = 0; i < 100; i++) {
+        recentItems = [{ ...fixture.stats.recentItems[0], text: 'turn ' + i }, ...recentItems].slice(0, 12);
+        ui.render({ ...fixture, stats: { recentItems, totalCount: i + 1 } });
+        assert.deepEqual(
+          ui.element('turnList').children.map(row => row.children[1].textContent),
+          recentItems.map(row => 'Người dùng: ' + row.text),
+        );
+      }
+      return ui.counts;
+    };
+    const before = exercise(oldHtml);
+    const after = exercise(html);
+    console.log(JSON.stringify({ rollingEvents: 100, maxRows: 12, before, after }));
+    assert.ok(after.created < before.created);
+  });
+}
