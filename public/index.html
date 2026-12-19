@@ -367,6 +367,8 @@
     function setIfChanged(element, property, value) {
       if (element[property] !== value) element[property] = value;
     }
+    // Match the readBodyBuffer limit used by /api/voice/transcribe in src/server.mjs.
+    const MAX_WEB_MIC_BYTES = 25 * 1024 * 1024;
     let webMicSession = null;
 
     function stopWebTracks(stream) {
@@ -626,6 +628,11 @@
           $('webMicBtn').textContent = 'Đang nhận diện...';
           $('webMicBtn').disabled = true;
           try {
+            const totalBytes = session.chunks.reduce((total, chunk) => total + chunk.size, 0);
+            if (totalBytes > MAX_WEB_MIC_BYTES) {
+              session.chunks.length = 0;
+              throw new Error('Bản ghi vượt giới hạn 25 MiB nên chưa được gửi. Hãy thu bản ghi ngắn hơn.');
+            }
             const type = recorder.mimeType || 'audio/webm';
             const body = new Blob(session.chunks, { type });
             session.chunks.length = 0;

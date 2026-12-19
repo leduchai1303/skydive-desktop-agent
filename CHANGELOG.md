@@ -56,3 +56,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Clear history during web voice requests
 - A successful history clear now prevents already accepted transcription requests from restoring the cleared local history when they finish. Their replies and lifetime counters still work as before, and later requests appear in history normally.
 - Evidence: an isolated Node regression proved the old behavior by clearing history while a synthetic web voice reply was held by a loopback fixture. It checks the response contract, lifetime counters, empty cleared history and normal post-clear history. No real microphone or external provider was used.
+
+### Oversized web microphone recordings
+- After Stop and the final recording chunk, reject web recordings above the existing 25 MiB server cap before combining or sending the chunks. Microphone tracks are released, and the panel asks for a shorter recording. This does not change how long the browser records or prevent allocations inside its recorder.
+- Evidence: a mocked recording one byte over the cap attempted an upload on the old version. With the fix it creates no combined Blob and calls no fetch; a second recording exactly at the cap still submits after track release. No real microphone or provider was used.

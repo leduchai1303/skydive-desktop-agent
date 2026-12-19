@@ -218,6 +218,58 @@ test('web mic keeps the final asynchronous chunk and skips an empty upload', asy
   assert.equal(btn.disabled, false);
 });
 
+test('web mic rejects a recording one byte over the server cap before combining or sending audio', async () => {
+  const limit = 25 * 1024 * 1024;
+  let instance;
+  let tracksStopped = 0;
+  const combined = [];
+  const uploads = [];
+  const { element } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({
+      getTracks: () => [{ stop() { tracksStopped++; } }],
+    }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; }
+    },
+    Blob: class {
+      constructor(parts) {
+        this.size = parts.reduce((sum, part) => sum + part.size, 0);
+        combined.push(this.size);
+      }
+    },
+    fetch: async (path, opts) => {
+      uploads.push({ path, size: opts.body.size, tracksStopped });
+      return { ok: true, json: async () => ({ text: 'mock transcript' }) };
+    },
+  });
+
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  instance.ondataavailable({ data: { size: limit / 2 } });
+  instance.ondataavailable({ data: { size: limit / 2 } });
+  await btn.onclick();
+  instance.ondataavailable({ data: { size: 1 } }); // Final chunk arrives after Stop.
+  await instance.onstop();
+  assert.equal(tracksStopped, 1);
+  assert.deepEqual(uploads, []);
+  assert.deepEqual(combined, []);
+  assert.equal(btn.disabled, false);
+  assert.equal(element('feedbackBox').className, 'notice err');
+  assert.match(element('feedbackBox').textContent, /25 MiB.*bản ghi ngắn hơn/);
+
+  await btn.onclick();
+  instance.ondataavailable({ data: { size: limit / 2 } });
+  await btn.onclick();
+  instance.ondataavailable({ data: { size: limit / 2 } });
+  await instance.onstop();
+  assert.deepEqual(combined, [limit]);
+  assert.deepEqual(uploads, [{ path: '/api/voice/transcribe', size: limit, tracksStopped: 2 }]);
+  assert.equal(btn.disabled, false);
+  assert.match(element('feedbackBox').textContent, /mock transcript/);
+});
+
 test('page exit between stop and final audio discards the late chunk without uploading', async () => {
   let instance;
   let sends = 0;
