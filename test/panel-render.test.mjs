@@ -367,8 +367,54 @@ function mockStatusStream() {
   return { ...ui, run, streams, timers };
 }
 
+const snapshot = (totalCount, overrides = {}) => JSON.stringify({
+  ...fixture, ok: true, stats: { ...fixture.stats, totalCount }, ...overrides,
+});
+
+test('only a valid snapshot makes the status live, including after browser retries', () => {
+  const header = html.match(/<header>[\s\S]*?<\/header>/)[0];
+  const region = header.match(/<span [^>]*id="connectionStatus"[^>]*>/)[0];
+  assert.match(region, /role="status"/);
+  assert.match(region, /aria-live="polite"/);
+  assert.match(region, /aria-atomic="true"/);
+  const { streams, timers, element, counts } = mockStatusStream();
+  const source = streams[0];
+  const status = element('connectionStatus');
+  assert.equal(status.textContent, 'Đang kết nối…');
+  source.onopen();
+  for (const data of ['{', 'null', '[]', '{}', '{"ok":true}', snapshot(1, { ok: false })]) {
+    source.onmessage({ data });
+    assert.equal(status.textContent, 'Đang kết nối…');
+    assert.equal(element('kpiCount').textContent, '');
+  }
+  source.onmessage({ data: snapshot(3) });
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
+  const row = element('turnList').children[0];
+  const writes = counts.writes;
+  source.onmessage({ data: snapshot(3) });
+  assert.equal(counts.writes, writes);
+  source.onerror(); // CONNECTING: the browser retries on this same source
+  assert.equal(timers.size, 0);
+  assert.match(status.textContent, /Đang thử kết nối lại.*dữ liệu cũ/i);
+  source.onopen();
+  source.onmessage({ data: snapshot(9, { stats: { totalCount: 9, recentItems: [null] } }) });
+  assert.match(status.textContent, /Đang thử kết nối lại.*dữ liệu cũ/i);
+  assert.equal(element('kpiCount').textContent, '3');
+  assert.equal(element('turnList').children[0], row);
+  source.onmessage({ data: snapshot(4, { provider: { ready: false } }) });
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
+  assert.equal(element('kpiCount').textContent, '4');
+  source.onmessage({ data: '{' });
+  assert.match(status.textContent, /dữ liệu cũ/);
+  assert.equal(element('kpiCount').textContent, '4');
+  source.onmessage({ data: snapshot(5) });
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
+});
+
 test('status stream retries only terminal errors, and stops after its retry budget', () => {
-  const { streams, timers, run } = mockStatusStream();
+  const { streams, timers, run, element } = mockStatusStream();
+  const status = element('connectionStatus');
+  streams[0].onmessage({ data: snapshot(7) });
   streams[0].onerror();
   assert.equal(timers.size, 0);
   for (const delay of [1000, 2000, 4000, 8000, 15000]) {
@@ -378,11 +424,15 @@ test('status stream retries only terminal errors, and stops after its retry budg
     active.onerror(); // no duplicate timer for the same closed stream
     assert.equal(timers.size, 1);
     assert.equal(run(), delay);
+    assert.match(status.textContent, /Đang thử kết nối lại.*dữ liệu cũ/i);
   }
   streams.at(-1).readyState = 2;
   streams.at(-1).onerror();
   assert.equal(timers.size, 0);
   assert.equal(streams.length, 6);
+  streams.at(-1).onmessage({ data: snapshot(999) });
+  assert.match(status.textContent, /Không thể kết nối.*dữ liệu cũ/i);
+  assert.equal(element('kpiCount').textContent, '7');
 });
 
 test('status stream resets delay on reconnect and clears stale work on pagehide', () => {
@@ -393,8 +443,12 @@ test('status stream resets delay on reconnect and clears stale work on pagehide'
   assert.equal(run(), 1000);
   const current = streams.at(-1);
   current.onopen();
-  current.onmessage({ data: JSON.stringify({ stats: { totalCount: 2 } }) });
-  first.onmessage({ data: JSON.stringify({ stats: { totalCount: 999 } }) });
+  const status = element('connectionStatus');
+  first.onmessage({ data: snapshot(999) });
+  assert.match(status.textContent, /Đang thử kết nối lại/);
+  current.onmessage({ data: snapshot(2) });
+  first.onerror();
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
   assert.equal(element('kpiCount').textContent, '2');
   current.readyState = 2;
   current.onerror();
@@ -403,6 +457,9 @@ test('status stream resets delay on reconnect and clears stale work on pagehide'
   assert.equal(timers.size, 0);
   events.pageshow({ persisted: true });
   assert.equal(streams.length, 3);
+  assert.match(status.textContent, /Đang kết nối.*dữ liệu cũ/i);
+  streams.at(-1).onmessage({ data: snapshot(5) });
+  assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
   events.pagehide();
   assert.equal(streams.at(-1).closed, true);
 });

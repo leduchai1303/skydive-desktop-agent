@@ -45,6 +45,10 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 - A successful settings edit or session clear now builds and encodes its status once, reusing the result for the HTTP response and any open event streams. With at least one subscriber this removes one of two status builds and JSON serializations per edit or clear, without changing either protocol.
 - Evidence: a loopback integration test verifies that both routes send identical JSON bytes to the HTTP caller and an open status subscriber. This is a work-count result, not a timing or Windows throughput claim.
 
+### Connection state indicator
+- Show an accessible connection indicator for connecting, live, retrying, and unavailable states. A successful socket open alone does not mark the display live: a valid snapshot must arrive, and old values remain visible with a stale-data label on connection loss.
+- ChatGPT Work wrote the patch and reported 19 checks on the published base. An independent ChatGPT QA run applied the exact patch to the newer local base and verified 24/24 checks with both comparison fixtures, plus the syntax check. Browser screen-reader announcements, Windows, and real devices were not tested.
+
 ### Verification
 - `npm run check` and `git diff --check` passed.
-- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 22 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 23 checks passed. Normal `node --test` does not run the optional upstream comparison.
+- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 23 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 24 checks passed. Normal `node --test` does not run the optional upstream comparison.

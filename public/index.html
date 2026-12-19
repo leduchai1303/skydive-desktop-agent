@@ -63,6 +63,7 @@
       background: var(--accent-soft);
       color: var(--accent-strong);
     }
+    #providerBadge:empty { display: none; }
     .badge.warn {
       background: var(--warn-soft);
       color: var(--warn);
@@ -224,7 +225,8 @@
         <h1>Skydive Desktop Agent <small style="font-weight:500;color:var(--muted)">v__SKYDIVE_VERSION__</small></h1>
         <p>UIA Set-of-Mark [#ID] + Continuous Autopilot 240 nhịp + Voice Barge-In nói chen thời gian thực + STT gối đầu 2 pha &amp; Stream sớm</p>
       </div>
-      <span id="providerBadge" class="badge">ĐANG KẾT NỐI...</span>
+      <span id="providerBadge" class="badge"></span>
+      <span id="connectionStatus" role="status" aria-live="polite" aria-atomic="true"></span>
     </header>
 
     <div class="grid">
@@ -668,9 +670,31 @@
     let statusRetryTimer = null;
     let statusRetryCount = 0;
     const statusRetryDelays = [1000, 2000, 4000, 8000, 15000];
+    const connectionLabels = {
+      connecting: 'Đang kết nối…',
+      live: 'Đang cập nhật trực tiếp',
+      retrying: 'Đang thử kết nối lại…',
+      unavailable: 'Không thể kết nối. Hãy tải lại trang.',
+    };
+    let connectionState;
+
+    function showConnection(state) {
+      connectionState = state;
+      const stale = latestState && state !== 'live' ? ' Đang hiển thị dữ liệu cũ.' : '';
+      setIfChanged($('connectionStatus'), 'textContent', connectionLabels[state] + stale);
+    }
+
+    function isStatusSnapshot(data) {
+      return data?.ok === true && typeof data.provider?.ready === 'boolean' &&
+        (data.hotkeyPreset === undefined || typeof data.hotkeyPreset === 'string') &&
+        Number.isSafeInteger(data.stats?.totalCount) && data.stats.totalCount >= 0 &&
+        Array.isArray(data.stats.recentItems) &&
+        data.stats.recentItems.every(item => typeof item?.mode === 'string');
+    }
 
     function connectStatusStream() {
       if (statusStream || statusRetryTimer !== null) return;
+      if (statusRetryCount === 0) showConnection('connecting');
       const source = new EventSource('/api/events');
       statusStream = source;
       source.onopen = () => {
@@ -678,14 +702,27 @@
       };
       source.onmessage = ev => {
         if (statusStream !== source) return;
-        try { render(JSON.parse(ev.data)); } catch {}
+        try {
+          const data = JSON.parse(ev.data);
+          if (isStatusSnapshot(data)) {
+            render(data);
+            showConnection('live');
+            return;
+          }
+        } catch {} // Keep the last display until a usable snapshot arrives.
+        if (connectionState === 'live') showConnection('connecting');
       };
       source.onerror = () => {
+        if (statusStream !== source) return;
         // While CONNECTING the browser is already doing its own retry.
-        if (statusStream !== source || source.readyState !== EventSource.CLOSED) return;
+        if (source.readyState !== EventSource.CLOSED) {
+          showConnection('retrying');
+          return;
+        }
         statusStream = null;
         const delay = statusRetryDelays[statusRetryCount++];
-        if (delay === undefined) return;
+        if (delay === undefined) return showConnection('unavailable');
+        showConnection('retrying');
         statusRetryTimer = setTimeout(() => {
           statusRetryTimer = null;
           connectStatusStream();
