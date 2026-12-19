@@ -64,3 +64,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Repeated clicks on Clear history
 - Disable the panel's Clear button while its request is pending. Repeat clicks cannot send a second request that could clear newer entries; a deliberate later click still works. The button is restored on success or failure.
 - Evidence: delayed mocked requests sent twice before this change and once afterward. Both success and rejection restore the control and allow a later Clear. No backend behavior changed.
+
+### Retry when the status stream opens without refreshing data
+- Restore the web panel's retry budget only once a valid status snapshot has been rendered, not merely when the transport opens. Repeated terminal reconnects that do not refresh settings or counters now exhaust the existing retry budget instead of starting over indefinitely.
+- Evidence: mocked EventSource connections that open, send unusable data and close used to repeat the first delay. The panel now keeps the last valid settings and counters, reports unavailable after the retry budget, and resets the budget when a valid snapshot does arrive. No live browser or backend was used.

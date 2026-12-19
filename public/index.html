@@ -709,15 +709,14 @@
       if (statusRetryCount === 0) showConnection('connecting');
       const source = new EventSource('/api/events');
       statusStream = source;
-      source.onopen = () => {
-        if (statusStream === source) statusRetryCount = 0;
-      };
       source.onmessage = ev => {
         if (statusStream !== source) return;
         try {
           const data = JSON.parse(ev.data);
           if (isStatusSnapshot(data)) {
             render(data);
+            // A transport connection alone does not refresh the panel.
+            statusRetryCount = 0;
             showConnection('live');
             return;
           }

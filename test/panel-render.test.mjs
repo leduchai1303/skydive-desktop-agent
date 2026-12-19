@@ -486,7 +486,7 @@ test('only a valid snapshot makes the status live, including after browser retri
   const source = streams[0];
   const status = element('connectionStatus');
   assert.equal(status.textContent, 'Đang kết nối…');
-  source.onopen();
+  source.onopen?.();
   for (const data of ['{', 'null', '[]', '{}', '{"ok":true}', snapshot(1, { ok: false })]) {
     source.onmessage({ data });
     assert.equal(status.textContent, 'Đang kết nối…');
@@ -501,7 +501,7 @@ test('only a valid snapshot makes the status live, including after browser retri
   source.onerror(); // CONNECTING: the browser retries on this same source
   assert.equal(timers.size, 0);
   assert.match(status.textContent, /Đang thử kết nối lại.*dữ liệu cũ/i);
-  source.onopen();
+  source.onopen?.();
   source.onmessage({ data: snapshot(9, { stats: { totalCount: 9, recentItems: [null] } }) });
   assert.match(status.textContent, /Đang thử kết nối lại.*dữ liệu cũ/i);
   assert.equal(element('kpiCount').textContent, '3');
@@ -540,6 +540,27 @@ test('status stream retries only terminal errors, and stops after its retry budg
   assert.equal(element('kpiCount').textContent, '7');
 });
 
+test('connections without a usable snapshot do not reset the status retry budget', () => {
+  const { streams, timers, run, element } = mockStatusStream();
+  streams[0].onmessage({ data: snapshot(7, { hotkeyPreset: 'Alt+Q' }) });
+  for (const delay of [1000, 2000, 4000, 8000, 15000]) {
+    const active = streams.at(-1);
+    active.readyState = 2;
+    active.onerror();
+    assert.equal(run(), delay);
+    const retry = streams.at(-1);
+    retry.onopen?.();
+    retry.onmessage({ data: snapshot(999, { hotkeyPreset: 123 }) });
+    assert.equal(element('kpiCount').textContent, '7');
+    assert.equal(element('hotkeyPreset').value, 'Alt+Q');
+  }
+  const final = streams.at(-1);
+  final.readyState = 2;
+  final.onerror();
+  assert.equal(timers.size, 0);
+  assert.match(element('connectionStatus').textContent, /Không thể kết nối.*dữ liệu cũ/i);
+});
+
 test('status stream resets delay on reconnect and clears stale work on pagehide', () => {
   const { streams, timers, run, events, element } = mockStatusStream();
   const first = streams[0];
@@ -547,7 +568,7 @@ test('status stream resets delay on reconnect and clears stale work on pagehide'
   first.onerror();
   assert.equal(run(), 1000);
   const current = streams.at(-1);
-  current.onopen();
+  current.onopen?.();
   const status = element('connectionStatus');
   first.onmessage({ data: snapshot(999) });
   assert.match(status.textContent, /Đang thử kết nối lại/);
