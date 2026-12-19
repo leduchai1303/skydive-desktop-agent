@@ -365,6 +365,10 @@
     let formDirty = false;
     let formEditRevision = 0;
     let savePending = false;
+    const quickPreferenceIds = ['hotkeyPreset', 'voiceMode', 'hotkeyEnabled', 'voiceAutoEnter'];
+    const latestQuickRequest = new Map();
+    let quickRequestOrder = 0;
+    let quickNoticeOrder = 0;
     let renderedTurns = null;
 
     function setIfChanged(element, property, value) {
@@ -422,6 +426,15 @@
       return data;
     }
 
+    function renderQuickPreference(id, st) {
+      if (id === 'hotkeyEnabled' || id === 'voiceAutoEnter') {
+        setIfChanged($(id), 'checked', st[id]);
+      } else {
+        setIfChanged($(id), 'value', st[id] || (id === 'voiceMode' ? 'agent' : 'F9'));
+      }
+      if (id === 'voiceMode') setIfChanged($('voiceAutoEnter'), 'disabled', st.voiceMode !== 'paste');
+    }
+
     function render(st) {
       latestState = st;
       const p = st.provider || {};
@@ -440,11 +453,7 @@
         : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).');
 
       if (!formDirty && isSettingsSnapshot(st)) {
-        setIfChanged($('hotkeyPreset'), 'value', st.hotkeyPreset || 'F9');
-        setIfChanged($('voiceMode'), 'value', st.voiceMode || 'agent');
-        setIfChanged($('hotkeyEnabled'), 'checked', st.hotkeyEnabled !== false);
-        setIfChanged($('voiceAutoEnter'), 'checked', st.voiceAutoEnter === true);
-        setIfChanged($('voiceAutoEnter'), 'disabled', st.voiceMode !== 'paste');
+        for (const id of quickPreferenceIds) renderQuickPreference(id, st);
         setIfChanged($('provider'), 'value', p.configured || 'auto');
         setIfChanged($('sttLanguage'), 'value', p.sttLanguage || 'vi');
         setIfChanged($('openaiBaseUrl'), 'value', p.openaiBaseUrl || 'https://api.openai.com/v1');
@@ -524,21 +533,31 @@
       });
     }
 
-    async function pushQuickPref(patch, msgText) {
+    async function pushQuickPref(id, value, msgText) {
       if (!settingsReady) return;
+      const request = ++quickRequestOrder;
+      latestQuickRequest.set(id, request);
       try {
-        const next = await apiPost('/api/settings', patch);
-        render(next);
-        showNotice(msgText);
+        const next = await apiPost('/api/settings', { [id]: value });
+        if (latestQuickRequest.get(id) !== request) return;
+        // The reply includes a full snapshot, but can only acknowledge this control.
+        if (!formDirty && isSettingsSnapshot(next)) renderQuickPreference(id, next);
+        if (request > quickNoticeOrder) {
+          quickNoticeOrder = request;
+          showNotice(msgText);
+        }
       } catch (err) {
-        showNotice(err.message, true);
+        if (latestQuickRequest.get(id) === request) {
+          quickNoticeOrder = Math.max(quickNoticeOrder, request);
+          showNotice(err.message, true);
+        }
       }
     }
 
-    $('hotkeyPreset').onchange = e => pushQuickPref({ hotkeyPreset: e.target.value }, 'Đã đổi phím tắt sang ' + e.target.value + '.');
-    $('voiceMode').onchange = e => pushQuickPref({ voiceMode: e.target.value }, 'Đã đổi chế độ xử lý sang ' + e.target.value + '.');
-    $('hotkeyEnabled').onchange = e => pushQuickPref({ hotkeyEnabled: e.target.checked }, e.target.checked ? 'Đã bật phím tắt toàn cục.' : 'Đã tắt phím tắt toàn cục.');
-    $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Đã cập nhật tùy chọn tự nhấn Enter.');
+    $('hotkeyPreset').onchange = e => pushQuickPref('hotkeyPreset', e.target.value, 'Đã đổi phím tắt sang ' + e.target.value + '.');
+    $('voiceMode').onchange = e => pushQuickPref('voiceMode', e.target.value, 'Đã đổi chế độ xử lý sang ' + e.target.value + '.');
+    $('hotkeyEnabled').onchange = e => pushQuickPref('hotkeyEnabled', e.target.checked, e.target.checked ? 'Đã bật phím tắt toàn cục.' : 'Đã tắt phím tắt toàn cục.');
+    $('voiceAutoEnter').onchange = e => pushQuickPref('voiceAutoEnter', e.target.checked, 'Đã cập nhật tùy chọn tự nhấn Enter.');
 
     $('saveSettingsBtn').onclick = async () => {
       if (!settingsReady || savePending) return;

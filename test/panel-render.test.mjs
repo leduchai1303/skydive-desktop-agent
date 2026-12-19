@@ -396,6 +396,90 @@ test('settings cannot submit placeholder preferences before the first complete s
   assert.equal(element('voiceAutoEnter').disabled, false);
 });
 
+function mockQuickPreferences() {
+  const requests = [];
+  const ui = mount(html, { fetch: (path, options) => {
+    assert.equal(path, '/api/settings');
+    return new Promise(resolve => {
+      requests.push({ patch: JSON.parse(options.body), resolve });
+    });
+  } });
+  ui.render(fixture);
+  return {
+    ...ui,
+    requests,
+    change(id, value) {
+      const field = ui.element(id);
+      field.value = value;
+      return field.onchange({ target: field });
+    },
+    success(i, state) {
+      requests[i].resolve({ ok: true, json: async () => ({ ...fixture, ...state }) });
+    },
+    failure(i) {
+      requests[i].resolve({ ok: false, status: 500, json: async () => ({ error: 'Could not save settings' }) });
+    },
+  };
+}
+
+for (const result of ['success', 'error']) {
+  test('superseded quick preference ' + result + ' cannot replace the newer choice or notice', async () => {
+    const t = mockQuickPreferences();
+    const older = t.change('hotkeyPreset', 'Alt+Q');
+    const newer = t.change('hotkeyPreset', 'Alt+Backquote');
+    assert.deepEqual(t.requests.map(r => r.patch), [{ hotkeyPreset: 'Alt+Q' }, { hotkeyPreset: 'Alt+Backquote' }]);
+
+    t.success(1, { hotkeyPreset: 'Alt+Backquote' });
+    await newer;
+    if (result === 'success') t.success(0, { hotkeyPreset: 'Alt+Q' });
+    else t.failure(0);
+    await older;
+    assert.equal(t.element('hotkeyPreset').value, 'Alt+Backquote');
+    assert.match(t.element('feedbackBox').textContent, /Alt\+Backquote/);
+    assert.equal(t.element('feedbackBox').className, 'notice');
+  });
+}
+
+test('an unrelated quick preference reply only updates its own fields', async () => {
+  const t = mockQuickPreferences();
+  const mode = t.change('voiceMode', 'paste');
+  const hotkey = t.change('hotkeyPreset', 'Alt+Q');
+  t.success(1, { hotkeyPreset: 'Alt+Q', voiceMode: 'paste' });
+  await hotkey;
+  t.success(0, { hotkeyPreset: 'F9', voiceMode: 'paste' });
+  await mode;
+  assert.equal(t.element('hotkeyPreset').value, 'Alt+Q');
+  assert.equal(t.element('voiceMode').value, 'paste');
+  assert.equal(t.element('voiceAutoEnter').disabled, false);
+});
+
+test('a current quick preference error remains visible even after an unrelated edit succeeds', async () => {
+  const t = mockQuickPreferences();
+  const mode = t.change('voiceMode', 'paste');
+  const hotkey = t.change('hotkeyPreset', 'Alt+Q');
+  t.success(1, { hotkeyPreset: 'Alt+Q', voiceMode: 'agent' });
+  await hotkey;
+  t.failure(0);
+  await mode;
+  assert.equal(t.element('hotkeyPreset').value, 'Alt+Q');
+  assert.equal(t.element('voiceMode').value, 'paste'); // Unconfirmed, not speculatively reverted.
+  assert.equal(t.element('feedbackBox').className, 'notice err');
+  assert.match(t.element('feedbackBox').textContent, /Could not save settings/);
+});
+
+test('an earlier unrelated success cannot hide a newer quick preference error', async () => {
+  const t = mockQuickPreferences();
+  const mode = t.change('voiceMode', 'paste');
+  const hotkey = t.change('hotkeyPreset', 'Alt+Q');
+  t.failure(1);
+  await hotkey;
+  t.success(0, { hotkeyPreset: 'F9', voiceMode: 'paste' });
+  await mode;
+  assert.equal(t.element('voiceAutoEnter').disabled, false);
+  assert.equal(t.element('feedbackBox').className, 'notice err');
+  assert.match(t.element('feedbackBox').textContent, /Could not save settings/);
+});
+
 test('a delayed settings response preserves edits made after submission', async () => {
   let finish;
   let requests = 0;

@@ -72,3 +72,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Settings wait for the first complete snapshot
 - Keep settings fields and the Save button disabled until the panel has received the existing preferences. Default selections and empty fields cannot overwrite saved settings while the panel is still loading. After initialization, a temporary disconnect does not disable editing, and a partial status can update counters without replacing the last known preferences.
 - Evidence: the old panel submitted default provider/language and a quick hotkey change before loading. The mocked regression covers blocked initial submissions, an incomplete snapshot, normal editing after a complete snapshot, partial status after initialization, and a later stale status. No browser, backend or actual credentials were used.
+
+### Rapid edits to quick preferences
+- A reply for an earlier change to the same quick preference no longer replaces the newer choice or notice. Each current reply updates only its own quick control (and the dependent Auto Enter guard for voice mode); a current error is still shown, including for a different control, and an earlier success does not hide newer feedback.
+- Evidence: mocked reverse-order successes and late errors reproduced the old behavior, and an unrelated reply no longer redraws other settings. The server still decides write order; the panel does not cancel requests or guess whether a failed request was saved.
