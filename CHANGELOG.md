@@ -1,0 +1,42 @@
+# Changelog
+
+Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0feecc`. They are not a Windows release or a claim of official Skydive parity.
+
+## 2026-12-20 (Vietnam time) — Unreleased
+
+### Local control panel
+- Keep the HTTP listener on IPv4 loopback and reject untrusted authorities and cross-site browser requests before serving the panel or its control token.
+- Limit live status streams and release their slots on disconnect. Drop backpressured streams rather than queueing status snapshots.
+- Validate settings before changing live state, and use a same-directory temporary file with rename to avoid exposing a partially written file. A failed save leaves effective settings unchanged.
+- Evidence: isolated Node HTTP tests for listening, request checks, status streams and persistence. Native Windows/antivirus behavior is not verified.
+
+### Panel rendering
+- Reuse the existing history DOM while its visible fields are unchanged; update counters and form values only when they differ.
+- Evidence: 100 synthetic events with 10 unchanged rows reduced list replacements from 100 to 1 and new DOM node calls from 4,000 to 40 versus upstream. This counts operations in a mock DOM, not elapsed browser or Windows time.
+- Regression cases cover changed replies with the same timestamp, cleared history and preserving unsaved settings.
+
+### Web microphone cleanup
+- Prevent overlapping permission requests, release tracks if initialization fails or the page closes, and abort an in-flight browser request on page exit. Ignore results that return for an abandoned session.
+- Evidence: mocked permission/recorder/fetch tests, including explicit submit and late result. A real microphone, provider request, native tray and desktop actions were not tested.
+
+### Panel HTML delivery
+- Lazily build the fixed HTML for each server process once; reuse its bytes for both panel routes. Browser caching remains disabled and each process generates a different token. Changing the HTML on disk takes effect after restarting the local server.
+- Evidence: two independent interleaved loopback A/B runs, each with 3,000 requests per variant after warmup. Median changed from 0.293 to 0.128 ms and from 0.312 to 0.151 ms. P95 changed from 0.836 to 0.459 ms and from 0.727 to 0.481 ms. Comparison isolates the HTML optimization against the previous patch, not Windows startup, browser rendering or agent action speed.
+- Regression test verifies identical route responses, byte length, `no-store` and distinct tokens across processes.
+
+### Rolling history
+- Reuse rendered row nodes even when a new item enters the history window. Match all visible fields, handle duplicate visible rows without merging them, and preserve order.
+- Evidence: 100 synthetic history changes at a maximum of 12 rows. Versus the previous patch, new DOM node calls fell from 4,536 to 400; order and displayed text were checked on every update. This does not measure elapsed browser time.
+
+### Status reconnection
+- When a status stream is permanently closed, try reconnecting with bounded backoff. Leave transient retrying to the browser, cancel pending retries on page exit, and reopen when a page is restored from its back/forward cache.
+- Evidence: mocked EventSource and timers cover both error classes, delay reset, stale messages, cutoff and cleanup. Actual browser disconnect/reconnect was not tested.
+
+### Settings and unexpected microphone stop
+- Keep newer edits typed during a settings save. Reject duplicate submissions while saving and do not report success for malformed or unconfirmed HTTP responses.
+- If the browser loses the microphone unexpectedly, release the tracks, reset the UI and do not submit the partial capture. Explicit Stop still waits for the recorder stop event and final audio data.
+- Evidence: tested the delayed settings response, malformed/uncertain 200 responses, and mocked sudden microphone disconnect with no upload. Browser device removal behavior still needs a real-device check.
+
+### Verification
+- `npm run check` and `git diff --check` passed.
+- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 19 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 20 checks passed. Normal `node --test` does not run the optional upstream comparison.
