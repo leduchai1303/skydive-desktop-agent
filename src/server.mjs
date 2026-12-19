@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,10 +38,24 @@ function loadDotEnv(envFile) {
 loadDotEnv(join(ROOT_DIR, '.env'));
 
 const PORT = Math.max(1024, Math.min(65535, Number.parseInt(process.env.PORT || '17890', 10) || 17890));
-const HOST = process.env.HOST || '127.0.0.1';
+// The panel serves its per-process control token to the browser. Never expose it on LAN.
+const HOST = '127.0.0.1';
+if (process.env.HOST && !['127.0.0.1', 'localhost'].includes(process.env.HOST.trim().toLowerCase())) {
+  throw new Error('HOST must be 127.0.0.1 or localhost. The control panel is local-only.');
+}
+const CONTROL_HOSTS = new Set([`${HOST}:${PORT}`, `localhost:${PORT}`]);
+const MAX_EVENT_CLIENTS = 16;
 const APP_VERSION = '1.2.0';
 const INSTANCE_ID = randomBytes(8).toString('hex');
 const CONTROL_TOKEN = randomBytes(24).toString('base64url');
+
+let panelHtml;
+function getPanelHtml() {
+  panelHtml ??= Buffer.from(readFileSync(PUBLIC_INDEX, 'utf8')
+    .replaceAll('__SKYDIVE_TOKEN__', CONTROL_TOKEN)
+    .replaceAll('__SKYDIVE_VERSION__', APP_VERSION), 'utf8');
+  return panelHtml;
+}
 
 const VALID_PROVIDERS = new Set(['auto', 'openai-api', 'codex-cli']);
 const VALID_HOTKEYS = new Set(['F9', 'Ctrl+Shift+Space', 'Alt+Q', 'Alt+Backquote']);
@@ -100,10 +114,16 @@ function loadSettings() {
 
 let settings = loadSettings();
 
-function saveSettings() {
+function saveSettings(next) {
+  const temporary = `${SETTINGS_PATH}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    writeFileSync(SETTINGS_PATH, JSON.stringify(settings, null, 2), 'utf8');
-  } catch {}
+    writeFileSync(temporary, JSON.stringify(next, null, 2), {
+      encoding: 'utf8', mode: 0o600, flag: 'wx',
+    });
+    renameSync(temporary, SETTINGS_PATH);
+  } finally {
+    try { unlinkSync(temporary); } catch {}
+  }
 }
 
 function readCodexCliAuth() {
@@ -224,7 +244,12 @@ function broadcastStatus() {
       sseClients.delete(res);
       continue;
     }
-    try { res.write(msg); } catch { sseClients.delete(res); }
+    // Don't queue repeated status snapshots behind a stalled client.
+    try {
+      if (res.write(msg)) continue;
+    } catch {}
+    sseClients.delete(res);
+    res.destroy();
   }
 }
 
@@ -1165,14 +1190,29 @@ function buildAntiLoopContext(hist, goal, { isContinuous = false, verificationNo
 }
 
 const server = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+  const authority = req.headers.host?.toLowerCase();
+  const origin = req.headers.origin;
+  const requestTarget = req.url || '/';
+  if (!CONTROL_HOSTS.has(authority) ||
+      (origin !== undefined && origin !== `http://${authority}`) ||
+      req.headers['sec-fetch-site'] === 'cross-site' ||
+      !requestTarget.startsWith('/') || requestTarget.startsWith('//')) {
+    sendJson(res, 403, { error: 'Local control panel only' });
+    return;
+  }
+  let urlObj;
+  try { urlObj = new URL(requestTarget, `http://${authority}`); }
+  catch { sendJson(res, 400, { error: 'Invalid request URL' }); return; }
+  if (urlObj.host !== authority) {
+    sendJson(res, 403, { error: 'Local control panel only' });
+    return;
+  }
   const pathOnly = urlObj.pathname;
 
   if (req.method === 'GET' && (pathOnly === '/' || pathOnly === '/index.html')) {
-    const html = readFileSync(PUBLIC_INDEX, 'utf8')
-      .replaceAll('__SKYDIVE_TOKEN__', CONTROL_TOKEN)
-      .replaceAll('__SKYDIVE_VERSION__', APP_VERSION);
-    const buf = Buffer.from(html, 'utf8');
+    let buf;
+    try { buf = getPanelHtml(); }
+    catch { sendJson(res, 500, { error: 'Could not load control panel' }); return; }
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
       'Content-Length': String(buf.length),
@@ -1193,15 +1233,19 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && pathOnly === '/api/events') {
+    if (sseClients.size >= MAX_EVENT_CLIENTS) {
+      sendJson(res, 503, { error: 'Too many status connections' });
+      return;
+    }
     res.socket?.setNoDelay?.(true);
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
     });
-    res.write(`data: ${JSON.stringify(buildStatusPayload())}\n\n`);
     sseClients.add(res);
-    req.on('close', () => sseClients.delete(res));
+    res.on('close', () => sseClients.delete(res));
+    res.write(`data: ${JSON.stringify(buildStatusPayload())}\n\n`);
     return;
   }
 
@@ -1210,53 +1254,64 @@ const server = http.createServer(async (req, res) => {
     let body = {};
     try {
       const raw = await readBodyBuffer(req, 64 * 1024);
-      body = JSON.parse(raw.toString('utf8') || '{}') || {};
+      body = JSON.parse(raw.toString('utf8') || '{}');
     } catch {
       sendJson(res, 400, { error: 'Invalid JSON body' });
       return;
     }
 
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { error: 'Expected a JSON object' });
+      return;
+    }
+    const next = { ...settings };
     if (body.provider !== undefined) {
       if (!VALID_PROVIDERS.has(body.provider)) { sendJson(res, 400, { error: 'Invalid provider' }); return; }
-      settings.provider = body.provider;
+      next.provider = body.provider;
     }
     if (typeof body.openaiBaseUrl === 'string' && body.openaiBaseUrl.trim()) {
-      settings.openaiBaseUrl = body.openaiBaseUrl.trim();
+      next.openaiBaseUrl = body.openaiBaseUrl.trim();
     }
     if (typeof body.openaiApiKey === 'string') {
       const trimmed = body.openaiApiKey.trim();
       if (!trimmed.includes('****')) {
-        settings.openaiApiKey = trimmed;
+        next.openaiApiKey = trimmed;
       }
     }
     if (typeof body.openaiVisionModel === 'string' && body.openaiVisionModel.trim()) {
-      settings.openaiVisionModel = body.openaiVisionModel.trim();
+      next.openaiVisionModel = body.openaiVisionModel.trim();
     }
     if (typeof body.openaiSttModel === 'string' && body.openaiSttModel.trim()) {
-      settings.openaiSttModel = body.openaiSttModel.trim();
+      next.openaiSttModel = body.openaiSttModel.trim();
     }
     if (typeof body.codexCliModel === 'string' && body.codexCliModel.trim()) {
-      settings.codexCliModel = body.codexCliModel.trim();
+      next.codexCliModel = body.codexCliModel.trim();
     }
     if (typeof body.sttLanguage === 'string' && body.sttLanguage.trim()) {
-      settings.sttLanguage = body.sttLanguage.trim();
+      next.sttLanguage = body.sttLanguage.trim();
     }
     if (typeof body.hotkeyEnabled === 'boolean') {
-      settings.hotkeyEnabled = body.hotkeyEnabled;
+      next.hotkeyEnabled = body.hotkeyEnabled;
     }
     if (body.hotkeyPreset !== undefined) {
       if (!VALID_HOTKEYS.has(body.hotkeyPreset)) { sendJson(res, 400, { error: 'Invalid hotkeyPreset' }); return; }
-      settings.hotkeyPreset = body.hotkeyPreset;
+      next.hotkeyPreset = body.hotkeyPreset;
     }
     if (body.voiceMode !== undefined) {
       if (!VALID_MODES.has(body.voiceMode)) { sendJson(res, 400, { error: 'Invalid voiceMode' }); return; }
-      settings.voiceMode = body.voiceMode;
+      next.voiceMode = body.voiceMode;
     }
     if (typeof body.voiceAutoEnter === 'boolean') {
-      settings.voiceAutoEnter = body.voiceAutoEnter;
+      next.voiceAutoEnter = body.voiceAutoEnter;
     }
 
-    saveSettings();
+    try {
+      saveSettings(next);
+    } catch {
+      sendJson(res, 500, { error: 'Could not save settings' });
+      return;
+    }
+    settings = next;
     broadcastStatus();
     sendJson(res, 200, buildStatusPayload());
     return;
