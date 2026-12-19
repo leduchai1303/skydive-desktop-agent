@@ -187,6 +187,59 @@ test('web mic explicit submit sends once after releasing tracks', async () => {
   assert.match(element('feedbackBox').textContent, /mock/);
 });
 
+test('web mic keeps the final asynchronous chunk and skips an empty upload', async () => {
+  let instance;
+  let sends = 0;
+  const { element } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; }
+    },
+    fetch: async (_path, req) => {
+      sends++;
+      assert.equal(await req.body.text(), 'last');
+      return { ok: true, json: async () => ({ text: 'mock transcript' }) };
+    },
+  });
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  await btn.onclick();
+  assert.equal(sends, 0);
+  instance.ondataavailable({ data: new Blob(['last']) });
+  await instance.onstop();
+  assert.equal(sends, 1);
+  await btn.onclick();
+  await btn.onclick();
+  await instance.onstop();
+  assert.equal(sends, 1);
+  assert.match(element('feedbackBox').textContent, /Chưa thu được âm thanh/);
+  assert.equal(btn.disabled, false);
+});
+
+test('page exit between stop and final audio discards the late chunk without uploading', async () => {
+  let instance;
+  let sends = 0;
+  const { element, events } = mount(html, {
+    navigator: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } },
+    MediaRecorder: class {
+      constructor() { this.state = 'inactive'; instance = this; }
+      start() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; }
+    },
+    fetch: async () => { sends++; throw Error('must not send'); },
+  });
+  const btn = element('webMicBtn');
+  await btn.onclick();
+  await btn.onclick();
+  events.pagehide();
+  instance.ondataavailable({ data: new Blob(['late data']) });
+  await instance.onstop();
+  assert.equal(sends, 0);
+  assert.equal(btn.disabled, false);
+});
+
 test('leaving page aborts pending transcription and ignores its late result', async () => {
   let instance;
   let signal;
@@ -203,6 +256,7 @@ test('leaving page aborts pending transcription and ignores its late result', as
   });
   const btn = element('webMicBtn');
   await btn.onclick();
+  instance.ondataavailable({ data: new Blob(['sample']) });
   await btn.onclick();
   assert.equal(signal.aborted, false);
   events.pagehide();

@@ -37,6 +37,10 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 - If the browser loses the microphone unexpectedly, release the tracks, reset the UI and do not submit the partial capture. Explicit Stop still waits for the recorder stop event and final audio data.
 - Evidence: tested the delayed settings response, malformed/uncertain 200 responses, and mocked sudden microphone disconnect with no upload. Browser device removal behavior still needs a real-device check.
 
+### Empty or late web microphone data
+- Skip the transcription request when manual Stop yields an empty recording. Keep the last chunk if it arrives before the recorder stop event; if the page closes first, discard the late chunk and do not upload.
+- Evidence: mocked tests for all three paths. The in-flight abort fixture now includes nonempty audio so it still exercises an actual pending request. No real microphone or provider used.
+
 ### Verification
 - `npm run check` and `git diff --check` passed.
-- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 19 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 20 checks passed. Normal `node --test` does not run the optional upstream comparison.
+- `PANEL_BENCH_BASELINE_HTML=<upstream index.html> node --test`: 21 checks passed with this option. With both that option and `PANEL_BENCH_CHURN_BASELINE_HTML=<prior patch index.html>`, 22 checks passed. Normal `node --test` does not run the optional upstream comparison.
