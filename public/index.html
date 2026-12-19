@@ -237,7 +237,7 @@
         <div class="field-grid">
           <label class="field" for="hotkeyPreset">
             <span>Phím tắt kích hoạt (Global Hotkey)</span>
-            <select id="hotkeyPreset">
+            <select id="hotkeyPreset" disabled>
               <option value="F9">Phím F9 (Khuyên dùng)</option>
               <option value="Ctrl+Shift+Space">Ctrl + Shift + Space</option>
               <option value="Alt+Q">Alt + Q</option>
@@ -247,7 +247,7 @@
 
           <label class="field" for="voiceMode">
             <span>Chế độ xử lý</span>
-            <select id="voiceMode">
+            <select id="voiceMode" disabled>
               <option value="agent">Skydive Agent (Quay màn hình + Thao tác máy)</option>
               <option value="paste">Dictate Paste (Dán chữ vào ô đang gõ)</option>
               <option value="ask">Voice Q&amp;A (Hỏi đáp nhanh qua giọng nói)</option>
@@ -257,11 +257,11 @@
 
         <div class="row">
           <label class="check" for="hotkeyEnabled">
-            <input id="hotkeyEnabled" type="checkbox" checked>
+            <input id="hotkeyEnabled" type="checkbox" checked disabled>
             <span>Bật phím tắt toàn cục trên khay hệ thống</span>
           </label>
           <label class="check" for="voiceAutoEnter">
-            <input id="voiceAutoEnter" type="checkbox">
+            <input id="voiceAutoEnter" type="checkbox" disabled>
             <span>Tự nhấn Enter sau khi dán (chế độ Paste)</span>
           </label>
         </div>
@@ -274,7 +274,7 @@
         <div class="field-grid">
           <label class="field" for="provider">
             <span>Chế độ kết nối Provider</span>
-            <select id="provider">
+            <select id="provider" disabled>
               <option value="auto">Tự động (Ưu tiên API Key -> Codex CLI)</option>
               <option value="openai-api">OpenAI-Compatible API (/v1)</option>
               <option value="codex-cli">Codex CLI OAuth (~/.codex/auth.json)</option>
@@ -283,7 +283,7 @@
 
           <label class="field" for="sttLanguage">
             <span>Ngôn ngữ giọng nói (STT)</span>
-            <select id="sttLanguage">
+            <select id="sttLanguage" disabled>
               <option value="vi">Tiếng Việt (vi)</option>
               <option value="en">English (en)</option>
             </select>
@@ -291,27 +291,28 @@
 
           <label class="field" for="openaiBaseUrl">
             <span>API Base URL (khi dùng API)</span>
-            <input id="openaiBaseUrl" type="text" placeholder="https://api.openai.com/v1">
+            <input id="openaiBaseUrl" type="text" placeholder="https://api.openai.com/v1" disabled>
           </label>
 
           <label class="field" for="openaiApiKey">
             <span>API Key (lưu cục bộ, gitignored)</span>
-            <input id="openaiApiKey" type="password" placeholder="sk-... (để trống nếu dùng Codex CLI)">
+            <input id="openaiApiKey" type="password" placeholder="sk-... (để trống nếu dùng Codex CLI)" disabled>
           </label>
 
           <label class="field" for="openaiVisionModel">
             <span>Vision / Agent Model (API)</span>
-            <input id="openaiVisionModel" type="text" placeholder="gpt-4.1-mini">
+            <input id="openaiVisionModel" type="text" placeholder="gpt-4.1-mini" disabled>
           </label>
 
           <label class="field" for="codexCliModel">
             <span>Codex CLI Model</span>
-            <input id="codexCliModel" type="text" placeholder="gpt-5-codex">
+            <input id="codexCliModel" type="text" placeholder="gpt-5-codex" disabled>
           </label>
         </div>
 
         <div class="row">
-          <button type="button" id="saveSettingsBtn" class="primary">Lưu cấu hình</button>
+          <button type="button" id="saveSettingsBtn" class="primary" disabled>Lưu cấu hình</button>
+          <span id="settingsLoadHint" class="sub">Đang chờ tải cấu hình hiện có trước khi chỉnh sửa.</span>
           <span id="cliAuthHint" style="font-size:0.82rem;color:var(--muted)"></span>
         </div>
       </section>
@@ -359,6 +360,8 @@
     const TOKEN = '__SKYDIVE_TOKEN__';
     const $ = id => document.getElementById(id);
     let latestState = null;
+    const providerFieldIds = ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel'];
+    let settingsReady = false;
     let formDirty = false;
     let formEditRevision = 0;
     let savePending = false;
@@ -436,7 +439,7 @@
         ? 'Đã phát hiện phiên đăng nhập Codex CLI (~/.codex/auth.json).'
         : 'Chưa thấy ~/.codex/auth.json (hãy nhập API Key hoặc chạy codex login).');
 
-      if (!formDirty) {
+      if (!formDirty && isSettingsSnapshot(st)) {
         setIfChanged($('hotkeyPreset'), 'value', st.hotkeyPreset || 'F9');
         setIfChanged($('voiceMode'), 'value', st.voiceMode || 'agent');
         setIfChanged($('hotkeyEnabled'), 'checked', st.hotkeyEnabled !== false);
@@ -448,6 +451,13 @@
         setIfChanged($('openaiApiKey'), 'value', p.maskedApiKey || '');
         setIfChanged($('openaiVisionModel'), 'value', p.openaiVisionModel || 'gpt-4.1-mini');
         setIfChanged($('codexCliModel'), 'value', p.codexCliModel || 'gpt-5-codex');
+        if (!settingsReady) {
+          settingsReady = true;
+          for (const id of [...providerFieldIds, 'hotkeyPreset', 'voiceMode', 'hotkeyEnabled', 'saveSettingsBtn']) {
+            $(id).disabled = false;
+          }
+          $('settingsLoadHint').hidden = true;
+        }
       }
 
       const s = st.stats || {};
@@ -506,11 +516,16 @@
       return div;
     }
 
-    for (const id of ['provider', 'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel']) {
-      $(id).addEventListener('input', () => { formDirty = true; formEditRevision++; });
+    for (const id of providerFieldIds) {
+      $(id).addEventListener('input', () => {
+        if (!settingsReady) return;
+        formDirty = true;
+        formEditRevision++;
+      });
     }
 
     async function pushQuickPref(patch, msgText) {
+      if (!settingsReady) return;
       try {
         const next = await apiPost('/api/settings', patch);
         render(next);
@@ -526,7 +541,7 @@
     $('voiceAutoEnter').onchange = e => pushQuickPref({ voiceAutoEnter: e.target.checked }, 'Đã cập nhật tùy chọn tự nhấn Enter.');
 
     $('saveSettingsBtn').onclick = async () => {
-      if (savePending) return;
+      if (!settingsReady || savePending) return;
       savePending = true;
       $('saveSettingsBtn').disabled = true;
       const submittedRevision = formEditRevision;
@@ -702,6 +717,13 @@
         Number.isSafeInteger(data.stats?.totalCount) && data.stats.totalCount >= 0 &&
         Array.isArray(data.stats.recentItems) &&
         data.stats.recentItems.every(item => typeof item?.mode === 'string');
+    }
+
+    function isSettingsSnapshot(data) {
+      if (!isStatusSnapshot(data) || typeof data.hotkeyPreset !== 'string' || typeof data.voiceMode !== 'string' ||
+          typeof data.hotkeyEnabled !== 'boolean' || typeof data.voiceAutoEnter !== 'boolean') return false;
+      return ['configured', 'sttLanguage', 'openaiBaseUrl', 'maskedApiKey', 'openaiVisionModel', 'codexCliModel']
+        .every(key => typeof data.provider[key] === 'string');
     }
 
     function connectStatusStream() {

@@ -68,3 +68,7 @@ Changes below are local, based on upstream `d00ddebe6ddcd2d517926f6029aa16148a0f
 ### Retry when the status stream opens without refreshing data
 - Restore the web panel's retry budget only once a valid status snapshot has been rendered, not merely when the transport opens. Repeated terminal reconnects that do not refresh settings or counters now exhaust the existing retry budget instead of starting over indefinitely.
 - Evidence: mocked EventSource connections that open, send unusable data and close used to repeat the first delay. The panel now keeps the last valid settings and counters, reports unavailable after the retry budget, and resets the budget when a valid snapshot does arrive. No live browser or backend was used.
+
+### Settings wait for the first complete snapshot
+- Keep settings fields and the Save button disabled until the panel has received the existing preferences. Default selections and empty fields cannot overwrite saved settings while the panel is still loading. After initialization, a temporary disconnect does not disable editing, and a partial status can update counters without replacing the last known preferences.
+- Evidence: the old panel submitted default provider/language and a quick hotkey change before loading. The mocked regression covers blocked initial submissions, an incomplete snapshot, normal editing after a complete snapshot, partial status after initialization, and a later stale status. No browser, backend or actual credentials were used.

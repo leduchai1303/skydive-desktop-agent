@@ -52,8 +52,12 @@ function mount(source = html, globals = {}) {
 }
 
 const fixture = {
-  provider: { ready: true, resolved: 'openai-api', openaiVisionModel: 'mock' },
+  ok: true, hotkeyPreset: 'F9', hotkeyEnabled: true, voiceMode: 'agent', voiceAutoEnter: false,
+  provider: { ready: true, resolved: 'openai-api', configured: 'auto', sttLanguage: 'vi',
+    openaiBaseUrl: 'https://example.invalid/v1', maskedApiKey: '', openaiVisionModel: 'mock',
+    codexCliModel: 'mock-cli' },
   stats: {
+    totalCount: 0,
     recentItems: [{
       at: '2026-12-12T00:00:00.000Z', text: 'synthetic', reply: 'done', mode: 'agent',
       durationMs: 55, audioSec: 0,
@@ -319,6 +323,79 @@ test('leaving page aborts pending transcription and ignores its late result', as
   assert.doesNotMatch(element('feedbackBox').textContent, /stale/);
 });
 
+test('settings cannot submit placeholder preferences before the first complete snapshot', async () => {
+  const controls = ['hotkeyPreset', 'voiceMode', 'hotkeyEnabled', 'voiceAutoEnter', 'provider',
+    'sttLanguage', 'openaiBaseUrl', 'openaiApiKey', 'openaiVisionModel', 'codexCliModel',
+    'saveSettingsBtn'];
+  const stored = {
+    ok: true, hotkeyPreset: 'Alt+Q', hotkeyEnabled: false, voiceMode: 'ask', voiceAutoEnter: true,
+    provider: { ready: true, resolved: 'codex-cli', hasCodexCli: true, configured: 'codex-cli',
+      sttLanguage: 'en', openaiBaseUrl: 'https://example.invalid/v1', maskedApiKey: '',
+      openaiVisionModel: 'saved-vision', codexCliModel: 'saved-cli' },
+    stats: { totalCount: 3, recentItems: [] },
+  };
+  const requests = [];
+  let stream;
+  const { element } = mount(html, {
+    EventSource: class { static CLOSED = 2; constructor() { stream = this; this.readyState = 0; } },
+    fetch: async (path, options) => {
+      assert.equal(path, '/api/settings');
+      const submitted = JSON.parse(options.body);
+      requests.push(submitted);
+      // Emulate only the relevant persisted preferences. No connection or API key.
+      stored.provider.configured = submitted.provider ?? stored.provider.configured;
+      stored.provider.sttLanguage = submitted.sttLanguage ?? stored.provider.sttLanguage;
+      stored.provider.openaiVisionModel = submitted.openaiVisionModel ?? stored.provider.openaiVisionModel;
+      stored.hotkeyPreset = submitted.hotkeyPreset ?? stored.hotkeyPreset;
+      return { ok: true, json: async () => structuredClone(stored) };
+    },
+  });
+  const save = element('saveSettingsBtn');
+  const model = element('openaiVisionModel');
+  const quick = element('hotkeyPreset');
+  element('provider').value = 'auto'; // Native select defaults in the original markup.
+  element('sttLanguage').value = 'vi';
+  await save.onclick();
+  await quick.onchange({ target: { value: 'F9' } });
+  assert.deepEqual(requests, []);
+  assert.equal(stored.provider.configured, 'codex-cli');
+  assert.equal(stored.provider.sttLanguage, 'en');
+  assert.equal(stored.hotkeyPreset, 'Alt+Q');
+  for (const id of controls) {
+    const tag = html.match(new RegExp('<(?:button|input|select)[^>]* id="' + id + '"[^>]*>'))?.[0];
+    assert.match(tag, /\sdisabled(?=\s|>)/);
+    element(id).disabled = true; // Mirror the initial native disabled attribute in this DOM mock.
+  }
+
+  stream.onmessage({ data: JSON.stringify({ ...stored, provider: { ready: true } }) });
+  model.events.input(); // A synthetic input event must not mark initial controls dirty.
+  await save.onclick();
+  assert.deepEqual(requests, []);
+
+  stream.onmessage({ data: JSON.stringify(stored) });
+  assert.equal(element('provider').value, 'codex-cli');
+  assert.equal(element('sttLanguage').value, 'en');
+  assert.equal(model.value, 'saved-vision');
+  for (const id of controls) {
+    assert.equal(element(id).disabled, id === 'voiceAutoEnter'); // Preserve the mode-based exception.
+  }
+  assert.equal(element('settingsLoadHint').hidden, true);
+
+  stream.onerror(); // After initialization, a transient stale state must not disable editing.
+  assert.match(element('connectionStatus').textContent, /dữ liệu cũ/);
+  assert.equal(save.disabled, false);
+  model.value = 'new-vision';
+  model.events.input();
+  await save.onclick();
+  assert.deepEqual(requests.map(({ provider, sttLanguage, openaiVisionModel }) =>
+    ({ provider, sttLanguage, openaiVisionModel })),
+  [{ provider: 'codex-cli', sttLanguage: 'en', openaiVisionModel: 'new-vision' }]);
+  await quick.onchange({ target: { value: 'F9' } });
+  assert.deepEqual(requests[1], { hotkeyPreset: 'F9' });
+  stream.onmessage({ data: JSON.stringify({ ...stored, voiceMode: 'paste' }) });
+  assert.equal(element('voiceAutoEnter').disabled, false);
+});
+
 test('a delayed settings response preserves edits made after submission', async () => {
   let finish;
   let requests = 0;
@@ -514,6 +591,41 @@ test('only a valid snapshot makes the status live, including after browser retri
   assert.equal(element('kpiCount').textContent, '4');
   source.onmessage({ data: snapshot(5) });
   assert.equal(status.textContent, 'Đang cập nhật trực tiếp');
+});
+
+test('a status-only snapshot after initialization cannot replace displayed preferences', () => {
+  const { streams, element } = mockStatusStream();
+  const source = streams[0];
+  const existing = {
+    ...fixture, hotkeyPreset: 'Alt+Q', voiceMode: 'paste', hotkeyEnabled: false, voiceAutoEnter: true,
+    provider: { ...fixture.provider, configured: 'codex-cli', sttLanguage: 'en', openaiVisionModel: 'saved-model' },
+  };
+  source.onmessage({ data: JSON.stringify(existing) });
+  assert.equal(element('hotkeyPreset').value, 'Alt+Q');
+  assert.equal(element('provider').value, 'codex-cli');
+  assert.equal(element('sttLanguage').value, 'en');
+  assert.equal(element('openaiVisionModel').value, 'saved-model');
+  assert.equal(element('voiceAutoEnter').disabled, false);
+  assert.equal(element('settingsLoadHint').hidden, true);
+
+  source.onmessage({ data: JSON.stringify({ ok: true, provider: { ready: false },
+    stats: { totalCount: 8, recentItems: [] } }) });
+  assert.equal(element('kpiCount').textContent, '8');
+  assert.equal(element('connectionStatus').textContent, 'Đang cập nhật trực tiếp');
+  assert.equal(element('hotkeyPreset').value, 'Alt+Q');
+  assert.equal(element('provider').value, 'codex-cli');
+  assert.equal(element('sttLanguage').value, 'en');
+  assert.equal(element('openaiVisionModel').value, 'saved-model');
+  assert.equal(element('voiceAutoEnter').disabled, false);
+  assert.equal(element('saveSettingsBtn').disabled, false);
+  assert.equal(element('settingsLoadHint').hidden, true);
+
+  source.onmessage({ data: JSON.stringify({ ...existing, voiceMode: 'ask', hotkeyPreset: 'Alt+Backquote',
+    stats: { totalCount: 9, recentItems: [] },
+    provider: { ...existing.provider, openaiVisionModel: 'new-model' } }) });
+  assert.equal(element('hotkeyPreset').value, 'Alt+Backquote');
+  assert.equal(element('openaiVisionModel').value, 'new-model');
+  assert.equal(element('voiceAutoEnter').disabled, true);
 });
 
 test('status stream retries only terminal errors, and stops after its retry budget', () => {
